@@ -1,0 +1,5 @@
+kernel : nova 0.7 x86 freestanding c++
+entry  : kmain @ 0x00100000
+stack  : 0x00800000
+video  : VBE 0x0f02 800x600x32, double buffered at 0x00400000
+boot   : MBR 0x01 FAT12 + 0x4A JAFS

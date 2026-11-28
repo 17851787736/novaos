@@ -5,9 +5,12 @@
 不需要 GRUB、不需要 nasm、不需要 libc，一条命令编译出可直接引导的 `novaos.img`，
 在 iOS/iPadOS 的 **UTM（QEMU）** 里启动。
 
-当前版本 **0.5**：**JAFS 变成 MBR 里的一块独立分区（类型 `0x4A`），不再挂在 FAT12 后面、也不再依赖任何 FAT 结构**；
-文件系统同时升到 **JAFS v2**（55 字节 UTF-8 文件名、71 KiB 单文件、每文件 CRC-32、真 mtime、先写数据后落 inode）；
-FAT12 那套驱动（BPB、FAT 表、簇链）完全不知道 JAFS 的存在，把整块 FAT12 分区抹成零，JAFS 照样读写。
+当前版本 **0.7**：**桌面进系统里了**。`gui on` 切到 800×600×32 的双缓冲桌面，`gui off` 回到文本终端；
+桌面上摆着两个真快捷方式（**文件管理器**、**终端**），点开就是可拖动、可关闭的窗口；
+根目录多了 `app/`（放程序）和 `system/`（放内核与机器配置），整个目录树在构建镜像时就写进 JAFS；
+开机第一屏换成 NovaOS 自己的徽标（`N O V A   O S` 方块字标）。
+
+0.6 的能力：双缓冲（后备缓冲放 `0x00400000`，`present()` 一次 blit 上屏）、800×600×32 模式、`gfx off` 干净返回 VGA 文本模式。
 
 0.4 的能力：`help` 自动分页（每屏 8 条、回车翻页）、**JAFS 自制文件系统（可读可写）**、**中文界面（16×16 点阵字库，可中英切换）**。
 
@@ -32,6 +35,39 @@ FAT12 那套驱动（BPB、FAT 表、簇链）完全不知道 JAFS 的存在，�
 还有一个真的会动的 PS/2 鼠标指针（文本模式下用反显块表示，坐标是像素级的，留给以后的图形模式）：
 
 ![mouse](docs/screenshot-mouse.png)
+
+![desktop](docs/screenshot-desktop-07.png)
+
+![files window](docs/screenshot-files-window-07.png)
+
+![terminal window](docs/screenshot-terminal-window-07.png)
+
+![boot emblem](docs/screenshot-boot-emblem-07.png)
+
+---
+
+## 0.7 的桌面
+
+```text
+nova> gui on          # 打开桌面（也可以 gui on files / gui on term 直接带窗口）
+nova> gui off         # 关掉桌面，回到这个文本终端
+```
+
+桌面结构：
+
+- 顶栏：徽标、版本、CMOS 时钟，右边是 `exit` 和关机按钮
+- 桌面：两个快捷方式 `文件管理器` / `终端`（单击图标或点任务栏都能开）
+- 窗口：标题栏可拖动、右上角 `x` 关闭，内容按 8×16 字符格对齐
+- 终端窗口自带内建命令：`help` `ver` `ls` `app` `system` `files` `term` `clear` `gui off`
+
+文件布局（构建时由 `jafs/` 目录生成进 JAFS 分区，内核只读校验）：
+
+```text
+/app/       files.app  term.app  README.TXT     ← 程序
+/system/    KERNEL.SYS boot.cfg version.txt LOGO.TXT   ← 内核与机器配置
+```
+
+旧的磁盘如果没有这层目录，启动会打印 `fs: app/ MISSING`，按提示 `jmkdir app` / `jmkdir system` 即可。
 
 ---
 

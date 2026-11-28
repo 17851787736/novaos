@@ -152,10 +152,13 @@ void Mouse::process(uint8_t byte) {
     /* Classic 2:1 mouse acceleration, then clamp to the virtual screen. */
     state_.x += dx + (dx > 0 ? dx / 2 : dx / 2);
     state_.y -= dy + (dy > 0 ? dy / 2 : dy / 2);
+    /* follow the active framebuffer instead of the 640x480 assumption */
+    int mx = gfx.active() ? (int)gfx.mode().width - 1 : kWidth - 1;
+    int my = gfx.active() ? (int)gfx.mode().height - 1 : kHeight - 1;
     if (state_.x < 0) state_.x = 0;
     if (state_.y < 0) state_.y = 0;
-    if (state_.x > kWidth - 1) state_.x = kWidth - 1;
-    if (state_.y > kHeight - 1) state_.y = kHeight - 1;
+    if (state_.x > mx) state_.x = mx;
+    if (state_.y > my) state_.y = my;
     draw();
 }
 
@@ -204,8 +207,9 @@ const uint8_t kArrow[12][8] = {
 void Mouse::draw() {
     if (gfx.active()) {
         int x = state_.x, y = state_.y;
-        if (x > kWidth - kPtrW) x = kWidth - kPtrW;
-        if (y > kHeight - kPtrH) y = kHeight - kPtrH;
+        int mx = (int)gfx.mode().width - kPtrW, my = (int)gfx.mode().height - kPtrH;
+        if (x > mx) x = mx;
+        if (y > my) y = my;
         if (ptr_valid_ && x == ptr_x_ && y == ptr_y_) return;
         restore();
         if (!gfx.save(x, y, kPtrW, kPtrH, saved_pixels_)) return;

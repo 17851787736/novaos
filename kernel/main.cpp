@@ -25,6 +25,7 @@
 #include "i18n.hpp"
 #include "sector.hpp"
 #include "gfx.hpp"
+#include "gui.hpp"
 
 namespace nova {
 
@@ -83,6 +84,7 @@ void cmd_inputlog(int, char**);
 void cmd_exec(int argc, char** argv);
 void cmd_sh(int argc, char** argv);
 void cmd_gfx(int argc, char** argv);
+void cmd_gui(int argc, char** argv);
 void cmd_demo(int argc, char** argv);
 void cmd_font(int argc, char** argv);
 void cmd_floppy(int argc, char** argv);
@@ -138,7 +140,8 @@ const Command kCommands[] = {
     {"kbd", "kbd", "8042 / keyboard diagnostics", "8042 与键盘诊断", cmd_kbd},
     {"exec", "exec <file> [args]", "run .jaj or .jsh from disk", "运行磁盘上的 .jaj 或 .jsh", cmd_exec},
     {"sh", "sh <file.jsh>", "run a command script", "运行命令脚本", cmd_sh},
-    {"gfx", "gfx [on|off|info]", "VBE graphics mode (640x480x32)", "VBE 图形模式 640x480x32", cmd_gfx},
+    {"gui", "gui on|off", "open / close the desktop", "打开或关闭桌面（gui on / gui off）", cmd_gui},
+    {"gfx", "gfx info", "framebuffer state", "帧缓冲状态", cmd_gfx},
     {"demo", "demo", "draw shapes + text on the LFB", "在帧缓冲上画图形与文字", cmd_demo},
     {"font", "font", "ASCII 8x16 sample page", "ASCII 8x16 字形样例页", cmd_font},
     {"floppy", "floppy", "floppy controller + drive A", "软盘控制器与 A 盘", cmd_floppy},
@@ -392,7 +395,7 @@ void cmd_echo(int argc, char** argv) {
 void cmd_banner(int, char**);
 
 void cmd_ver(int, char**) {
-    con << "NovaOS 0.6\n";
+    con << "NovaOS 0.7\n";
     con << "  kernel   : 32-bit x86, freestanding C++ (" << __VERSION__ << ")\n";
     con << "  loaded at: 0x10000, end 0x";
     con.write_hex((uint32_t)&_kernel_end);
@@ -400,7 +403,8 @@ void cmd_ver(int, char**) {
     con << "  v0.2     : ATA PIO rw, FAT12, mouse, .jaj/.jsh loader\n";
     con << "  v0.3     : VBE linear fb, floppy, ATAPI+ISO9660, SB16 wav/mp3\n";
     con << "  v0.4     : help paging, JAFS (read/write), zh UI with 16x16 CJK font\n";
-    con << "  v0.6     : double buffered framebuffer, 800x600x32, clean text restore,\n";
+    con << "  v0.6     : double buffered framebuffer, 800x600x32, clean text restore,\n"
+           "  v0.7     : gui on / gui off desktop, app/ + system/ tree, boot emblem,\n";
     con << "             71 KiB files via an indirect block, CRC-32 per file, real mtime\n";
 }
 
@@ -957,8 +961,10 @@ void cmd_kbd(int, char**) {
     }
 }
 
+}  // namespace
+
 /* ---------------------------------------------------------------- */
-/* graphics                                                          */
+/* graphics (external: the desktop in gui.cpp drives the mode)        */
 /* ---------------------------------------------------------------- */
 /* The VBE mode set clobbers the text buffer, so take a copy before switching. */
 static uint16_t g_text_snapshot[80 * 25];
@@ -1007,6 +1013,8 @@ void leave_gfx() {
     con << "]\n";
 }
 
+namespace {
+
 void cmd_gfx(int argc, char** argv) {
     if (argc < 2 || kstd::strcmp(argv[1], "info") == 0) {
         const VbeInfo& i = vbe_info();
@@ -1030,18 +1038,30 @@ void cmd_gfx(int argc, char** argv) {
         con << "current  : " << (con.gfx_mode() ? "framebuffer" : "VGA text") << "\n";
         return;
     }
+    con << "usage: gfx info   (use 'gui on' / 'gui off' for the desktop)\n";
+}
+
+void cmd_gui(int argc, char** argv) {
+    if (argc < 2) {
+        con << "usage: gui on [files|term]   (open the desktop)\n"
+               "       gui off  (close the desktop, back to this terminal)\n";
+        return;
+    }
     if (kstd::strcmp(argv[1], "on") == 0) {
-        if (con.gfx_mode()) { con << "gfx: already on\n"; return; }
-        enter_gfx();
-        mouse.redraw();
+        if (gui::running()) { con << "gui: the desktop is already up\n"; return; }
+        int mask = gui::kOpenNone;
+        if (argc > 2 && kstd::strcmp(argv[2], "files") == 0) mask = gui::kOpenFiles;
+        else if (argc > 2 && kstd::strcmp(argv[2], "term") == 0) mask = gui::kOpenTerm;
+        con << "gui: starting the desktop (icons: file manager, terminal)\n";
+        gui::run(mask);
         return;
     }
     if (kstd::strcmp(argv[1], "off") == 0) {
-        if (!con.gfx_mode()) { con << "gfx: already in text mode\n"; return; }
-        leave_gfx();
+        if (!gui::running()) { con << "gui: no desktop running - already at the terminal\n"; return; }
+        con << "gui: closed from the terminal\n";
         return;
     }
-    con << "usage: gfx [on|off|info]\n";
+    con << "usage: gui on|off\n";
 }
 
 void cmd_demo(int, char**) {
@@ -1050,7 +1070,7 @@ void cmd_demo(int, char**) {
     gfx.clear(0x101820);
     for (int i = 0; i < 16; ++i)
         gfx.fill_rect(16 + i * 38, 24, 36, 40, Gfx::palette((uint8_t)i));
-    gfx.draw_text(2, 5, "NovaOS 0.6  double buffered framebuffer at 800x600x32", 0xFFFFFF, 0x101820);
+    gfx.draw_text(2, 5, "NovaOS 0.7  windowed desktop, app/ + system/ tree", 0xFFFFFF, 0x101820);
     gfx.draw_text(2, 6, "16-colour palette, rects, lines, 8x16 font", 0x9FE0FF, 0x101820);
     for (int i = 0; i < 40; ++i) {
         uint32_t c = ((uint32_t)(i * 6) << 16) | ((uint32_t)(255 - i * 6) << 8) | 0x60;
@@ -1542,13 +1562,13 @@ void banner() {
     con.set_color(Console::LightCyan);
     if (g_lang == LANG_ZH) {
         con << "  +--------------------------------------------------------------+\n"
-               "  |  NovaOS 0.6   一个自研的 32 位 x86 小操作系统                 |\n"
+               "  |  NovaOS 0.7   一个自研的 32 位 x86 小操作系统                 |\n"
                "  |  图形·软盘·光盘·声卡 · PS/2 · FAT12 · JAFS 自制文件系统       |\n"
                "  |  输入 help 查看命令，输入 lang en 切回英文                   |\n"
                "  +--------------------------------------------------------------+\n";
     } else {
         con << "  +--------------------------------------------------------------+\n"
-               "  |  NovaOS 0.6   a small x86 kernel with a C++ shell            |\n"
+               "  |  NovaOS 0.7   a small x86 kernel with a C++ shell            |\n"
                "  |  gfx / floppy / cd / sound - PS/2 - FAT12 - JAFS             |\n"
                "  |  type 'help' to list commands      build " NOVA_BUILD_STAMP "          |\n"
                "  +--------------------------------------------------------------+\n";
@@ -1629,11 +1649,62 @@ void operator delete[](void*) noexcept {}
 void operator delete(void*, size_t) noexcept {}
 void operator delete[](void*, size_t) noexcept {}
 
+/* ------------------------------------------------------------------ */
+/* system emblem + filesystem layout                                  */
+/* ------------------------------------------------------------------ */
+namespace nova {
+
+static void boot_emblem() {
+    static const char* art[5] = {
+        "#   #   ###   #   #    #",
+        "##  #  #   #  #   #   # #",
+        "# # #  #   #  #   #  #####",
+        "#  ##  #   #   # #   #   #",
+        "#   #   ###     #    #   #",
+    };
+    con.set_color(Console::LightCyan);
+    con << "\n";
+    for (int i = 0; i < 5; ++i) con << "     " << art[i] << "\n";
+    con.set_color(Console::Cyan);
+    con << "     " << "N O V A   O S   0 . 7   /   x 8 6   k e r n e l" << "\n";
+    con.set_color(Console::DarkGray);
+    con << "     " << "================================================" << "\n";
+    con.set_color(Console::LightGray);
+}
+
+/* The /app and /system tree ships inside the JAFS image (built from the
+ * jafs/ directory by tools/build.py).  The kernel only reports what it found
+ * so an older disk shows up as MISSING instead of being written behind the
+ * user's back. */
+void ensure_system_layout() {
+    if (!jafs.mounted()) return;
+    JafsStat st;
+    bool app = jafs.stat("/app", &st);
+    bool sys = jafs.stat("/system", &st);
+    con << " fs: app/ " << (app ? "ok" : "MISSING")
+        << ", system/ " << (sys ? "ok" : "MISSING");
+    if (app) {
+        JafsStat e[16];
+        int c = 0;
+        if (jafs.list_dir("/app", e, 16, &c)) con << " (" << c << " entries in app/)";
+    }
+    if (sys) {
+        JafsStat e[16];
+        int c = 0;
+        if (jafs.list_dir("/system", e, 16, &c)) con << " (" << c << " entries in system/)";
+    }
+    con << "\n";
+    if (!app) con << "     hint: this disk was made before 0.7 - run 'jmkdir app' + 'jmkdir system'\n";
+}
+
+}  // namespace nova
+
 extern "C" void kmain() {
     using namespace nova;
 
     con.init();
     con.set_color(Console::LightGray);
+    boot_emblem();
     banner();
     idt_init();
     vbe_init();
@@ -1663,7 +1734,7 @@ extern "C" void kmain() {
     const VbeInfo& vinfo = vbe_info();
     con << " vbe: " << (vinfo.available ? "available" : "missing") << " mode 0x";
     con.write_hex(vinfo.mode);
-    con << " (gfx on / demo / font to switch)\n";
+    con << " (gui on / demo / font)\n";
     if (jafs.mount_auto()) {
         JafsInfo ji;
         jafs.info(&ji);
@@ -1680,6 +1751,7 @@ extern "C" void kmain() {
         con << " jafs: not mounted (" << jafs.error() << ")\n";
     }
     con.set_color(Console::LightGray);
+    if (jafs.mounted()) ensure_system_layout();
     con << "\n";
 
     shell_loop();
