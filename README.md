@@ -6,6 +6,7 @@
 在 iOS/iPadOS 的 **UTM（QEMU）** 里启动。
 
 当前版本 **0.5**：**JAFS 变成 MBR 里的一块独立分区（类型 `0x4A`），不再挂在 FAT12 后面、也不再依赖任何 FAT 结构**；
+文件系统同时升到 **JAFS v2**（55 字节 UTF-8 文件名、71 KiB 单文件、每文件 CRC-32、真 mtime、先写数据后落 inode）；
 FAT12 那套驱动（BPB、FAT 表、簇链）完全不知道 JAFS 的存在，把整块 FAT12 分区抹成零，JAFS 照样读写。
 
 0.4 的能力：`help` 自动分页（每屏 8 条、回车翻页）、**JAFS 自制文件系统（可读可写）**、**中文界面（16×16 点阵字库，可中英切换）**。
@@ -94,6 +95,36 @@ MBR 分区表里没有它，所以它天然绑着 FAT12 那套主轴布局，想
 * **把整块 FAT12 分区（4096 扇区）写成全零**：启动行变成 `fat12: not mounted (unsupported sector size)`，
   而 JAFS 依然 `mounted`，`jls` 照常列出三个文件 —— 这就是"不依赖 FAT12"的证据；
 * 手动删掉 MBR 里的 `0x4A` 条目：回退成 `fixed LBA (no MBR entry)`，老镜像仍能挂载。
+
+## 1.26 JAFS v2：它比 FAT12 强在哪
+
+0.5 里的 JAFS 升到 v2（128 B inode、96 个、位图在 block 25、数据从 block 26 起），
+不是为了"更大"，而是为了给出一组 FAT12 给不了的东西：
+
+| 能力 | JAFS v2 | FAT12 |
+| --- | --- | --- |
+| 文件名 | UTF-8，最长 **55 字节**（约 18 个汉字），大小写不敏感比较 | 8.3，8 字节名 + 3 字节扩展名 |
+| 单文件上限 | **71,168 B**：11 个直接块 + 1 个间接块（128 个指针），`jstat` 会把"`+ N via indirect block`"打出来 | 受簇链与 FAT 表容量限制，且要连续寻链 |
+| 完整性 | 每个文件 inode 里存 **CRC-32**；`jcheck` 全盘校验，`jcat` 读到坏数据直接报 `file is corrupt (CRC mismatch)` | 没有任何校验，坏一块静默返回坏数据 |
+| 时间 | RTC 真实 mtime（`rtc_unix()` 算真 Unix 时间），`jls` 显示 `MM-DD HH:MM` | 目录项只有日期，没有精确时间 |
+| 写入顺序 | **先写数据块和新链 → 再回收旧链 → 最后落 inode**，崩在中间时磁盘上仍是旧文件，不会出现半截文件 | 改 FAT 表与目录项，掉电容易半截 |
+| 目录 | 目录本身也是文件，条目是 u32 inode 号，没有 224 项上限 | 根目录固定 224 项 |
+| 独立分区 | MBR 类型 `0x4A`，与 FAT12 各管各的 | — |
+
+新增两条命令：
+
+* `jcheck` —— 遍历所有普通文件，按块流式计算 CRC-32 与 inode 里存的比，输出 `N file(s), all CRC-32 match` 或列出第一个坏文件名；
+* `jput <fat12 file> <jafs path>` —— 把 FAT12 分区里的文件整块读进内存再写进 JAFS，顺便验证间接块写入路径（`jput tone.mp3 /tone.mp3` 会写出 56 块 + 1 个间接块）。
+
+![jafs v2](docs/screenshot-jafs-v2.png)
+
+实测（QEMU）：
+
+* `jls` 带日期与大小，`文档/`、`说明.TXT` 名称完整；
+* `jput tone.mp3 /tone.mp3`（28,282 B，56 块）→ `jstat` 显示 `blocks: 31..41 + 45 via indirect block`，`jcheck` 全部通过；
+* `jrm /tone.mp3` 后 `jinfo` 的剩余块精确回到 2017（直接块 + 间接块都回收干净）；
+* 手工把 `说明.TXT` 数据区某一个字节改成 `X`：`jcheck` 报 `1 bad (first: 说明.TXT)`，`jcat` 打印 `file is corrupt (CRC mismatch)`；
+* 老镜像（JAFS v1 的 96 B inode）会在挂载时明确报 `JAFS v1 image - rebuild the disk (builder writes v2)`，而不是读到垃圾。
 
 ## 1.2 v0.4 相对 v0.3 做了什么
 

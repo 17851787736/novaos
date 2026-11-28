@@ -101,6 +101,8 @@ void cmd_jcat(int argc, char** argv);
 void cmd_jwrite(int argc, char** argv);
 void cmd_jmkdir(int argc, char** argv);
 void cmd_jrm(int argc, char** argv);
+void cmd_jcheck(int, char**);
+void cmd_jput(int argc, char** argv);
 void cmd_lang(int argc, char** argv);
 void cmd_cdls(int argc, char** argv);
 void cmd_cdcat(int argc, char** argv);
@@ -157,6 +159,8 @@ const Command kCommands[] = {
     {"jwrite", "jwrite <f> <text>", "create/overwrite a JAFS text file", "新建/覆盖 JAFS 文本文件", cmd_jwrite},
     {"jmkdir", "jmkdir <dir>", "create a JAFS directory", "新建 JAFS 目录", cmd_jmkdir},
     {"jrm", "jrm <file>", "delete a JAFS file", "删除 JAFS 文件", cmd_jrm},
+    {"jcheck", "jcheck", "verify every JAFS file's CRC-32", "校验 JAFS 全部文件的 CRC-32", cmd_jcheck},
+    {"jput", "jput <fat> <jafs>", "copy a FAT12 file into JAFS", "把 FAT12 文件拷进 JAFS", cmd_jput},
     {"lang", "lang [en|zh]", "switch the UI language", "切换界面语言（en / zh）", cmd_lang},
 };
 constexpr int kCommandCount = (int)(sizeof(kCommands) / sizeof(kCommands[0]));
@@ -396,7 +400,8 @@ void cmd_ver(int, char**) {
     con << "  v0.2     : ATA PIO rw, FAT12, mouse, .jaj/.jsh loader\n";
     con << "  v0.3     : VBE linear fb, floppy, ATAPI+ISO9660, SB16 wav/mp3\n";
     con << "  v0.4     : help paging, JAFS (read/write), zh UI with 16x16 CJK font\n";
-    con << "  v0.5     : JAFS is its own MBR partition (type 0x4A), no FAT12 dependency\n";
+    con << "  v0.5     : JAFS v2 - own MBR partition (0x4A), 55-byte UTF-8 names,\n";
+    con << "             71 KiB files via an indirect block, CRC-32 per file, real mtime\n";
 }
 
 void cmd_uptime(int, char**) {
@@ -548,6 +553,7 @@ void cmd_dev(int, char**) {
     con << "virtio-blk PCI 1AF4:1001   legacy virtqueue (see 'disk')\n";
     con << "fat12      part@LBA 2048  read-only fs, 8.3 names (see 'ls')\n";
     con << "ps2-aux    0x60/64  PS/2 mouse on IRQ12 (see 'mouse')\n";
+    con << "jafs-v2    part 0x4A   128 B inodes, CRC-32, indirect block (see 'jinfo')\n";
 }
 
 /* Read one CMOS RTC register, waiting out any update cycle. */
@@ -572,6 +578,70 @@ const char* weekday_name(uint32_t y, uint32_t m, uint32_t d) {
     if (m < 3) y -= 1;
     uint32_t idx = (y + y / 4 - y / 100 + y / 400 + (uint32_t)kOffset[m - 1] + d) % 7;
     return kNames[idx];
+}
+
+/* Days from 1970-01-01 to y-m-d (proleptic Gregorian, the usual civil algorithm). */
+static int32_t days_from_civil(int y, int m, int d) {
+    y -= m <= 2;
+    int era = (y >= 0 ? y : y - 399) / 400;
+    int yoe = y - era * 400;
+    int doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    int doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + doe - 719468;
+}
+
+/* Current time as a Unix timestamp, straight from the CMOS RTC. */
+uint32_t rtc_unix() {
+    uint8_t sec, min, hour, day, mon, year;
+    do {
+        while (cmos_read(0x0A) & 0x80) {}
+        sec  = cmos_read(0x00);
+        min  = cmos_read(0x02);
+        hour = cmos_read(0x04);
+        day  = cmos_read(0x07);
+        mon  = cmos_read(0x08);
+        year = cmos_read(0x09);
+    } while (sec != cmos_read(0x00));
+    uint8_t status_b = cmos_read(0x0B);
+    if (!(status_b & 0x04)) {
+        sec = bcd_to_bin(sec); min = bcd_to_bin(min); hour = bcd_to_bin(hour);
+        day = bcd_to_bin(day); mon = bcd_to_bin(mon); year = bcd_to_bin(year);
+    }
+    if (!(status_b & 0x02)) {
+        bool pm = (hour & 0x80) != 0;
+        hour &= 0x7F;
+        hour = (uint8_t)((hour % 12) + (pm ? 12 : 0));
+    }
+    if (mon < 1 || mon > 12) return 0;
+    int32_t days = days_from_civil(2000 + year, mon, day);
+    return (uint32_t)((days * 86400) + hour * 3600 + min * 60 + sec);
+}
+
+/* mtime as "MM-DD HH:MM" in UTC, so jls stays one line per file. */
+static void print_mtime(uint32_t t) {
+    if (!t) { con << "     --     "; return; }
+    uint32_t days = t / 86400;
+    uint32_t rem = t % 86400;
+    int z = (int)days + 719468;
+    int era = (z >= 0 ? z : z - 146096) / 146097;
+    int doe = z - era * 146097;
+    int yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    int y = yoe + era * 400;
+    int doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    int mp = (5 * doy + 2) / 153;
+    int d = doy - (153 * mp + 2) / 5 + 1;
+    int m = mp + (mp < 10 ? 3 : -9);
+    y += (m <= 2);
+    (void)y;
+    if (m < 10) con << '0';
+    con << m << '-';
+    if (d < 10) con << '0';
+    con << d << ' ';
+    int hh = (int)(rem / 3600), mi = (int)((rem % 3600) / 60);
+    if (hh < 10) con << '0';
+    con << hh << ':';
+    if (mi < 10) con << '0';
+    con << mi;
 }
 
 void cmd_date(int, char**) {
@@ -1161,12 +1231,14 @@ void cmd_wav(int argc, char** argv) {
 /* JAFS                                                              */
 /* ---------------------------------------------------------------- */
 static void print_jstat_line(const JafsStat& st) {
-    char name[33];
+    char name[64];
     kstd::copy(name, st.name, sizeof(name));
     con << "  " << name;
-    int pad = 26 - (int)kstd::display_width(name);
+    int pad = 24 - (int)kstd::display_width(name);
     for (int i = 0; i < pad; ++i) con << ' ';
     con.set_color(Console::DarkGray);
+    print_mtime(st.mtime);
+    con << "  ";
     if (st.type == 2) con << "<dir>";
     else { con << st.size << " bytes"; }
     con << "  inode " << st.inode << "  " << st.nblocks << " blk\n";
@@ -1179,6 +1251,8 @@ void cmd_jinfo(int, char**) {
     con << "jafs  : mounted at LBA 8192, label \"" << in.label << "\"\n";
     con << "        block " << in.block_size << " B, " << in.total_blocks << " blocks ("
         << (in.total_blocks * in.block_size) / 1024 << " KiB), data from block " << in.data_start << "\n";
+    con << "        format  : JAFS v" << in.version << " (128 B inodes, CRC-32 per file, "
+        << "indirect block, names to 55 bytes)\n";
     con << "        free " << in.free_blocks << " blocks ("
         << (in.free_blocks * in.block_size) / 1024 << " KiB), inodes " << in.used_inodes
         << "/96 used, root inode " << in.root_inode << "\n";
@@ -1214,11 +1288,47 @@ void cmd_jstat(int argc, char** argv) {
     con << "inode  : " << st.inode << (st.type == 2 ? " (directory)" : " (file)") << "\n";
     con << "size   : " << st.size << " bytes (" << st.nblocks << " blocks)\n";
     con << "blocks :";
-    for (uint32_t i = 0; i < st.nblocks && i < 12; ++i) {
+    for (uint32_t i = 0; i < st.nblocks && i < 11; ++i) {
         con << " " << jafs.inode_block_of(st.inode, (int)i);
     }
+    if (st.nblocks > 11) con << " + " << (st.nblocks - 11) << " via indirect block";
     con << "\n";
-    con << "mtime  : " << st.mtime << " (unix)\n";
+    con << "mtime  : " << st.mtime << " (";
+    print_mtime(st.mtime);
+    con << " UTC)\n";
+    con << "crc32  : ";
+    con.write_hex(st.crc);
+    con << "  (stored in the inode, checked by jcat/jcheck)\n";
+}
+
+void cmd_jcheck(int, char**) {
+    int bad = 0;
+    char first_bad[64] = {};
+    int n = jafs.check_all(&bad, first_bad, (int)sizeof(first_bad));
+    if (n < 0) { con << "jcheck: " << jafs.error() << "\n"; return; }
+    if (bad == 0) {
+        con << "jcheck: " << n << " file(s), all CRC-32 match - no corruption\n";
+    } else {
+        con.set_color(Console::Yellow);
+        con << "jcheck: " << n << " file(s), " << bad << " bad (first: " << first_bad << ")\n";
+        con.set_color(Console::LightGray);
+    }
+}
+
+/* Copy a FAT12 file into JAFS - the two partitions are independent, this is
+ * the one command that bridges them. */
+void cmd_jput(int argc, char** argv) {
+    if (argc < 3) { con << "usage: jput <fat12 file> <jafs path>\n"; return; }
+    uint32_t size = 0;
+    if (!fs.read_file(argv[1], g_file_buffer, sizeof(g_file_buffer), &size)) {
+        con << "jput: " << fs.error() << "\n";
+        return;
+    }
+    if (!jafs.write_file(argv[2], g_file_buffer, size, rtc_unix())) {
+        con << "jput: " << jafs.error() << "\n";
+        return;
+    }
+    con << "jput: " << argv[1] << " (" << size << " bytes) -> " << argv[2] << "\n";
 }
 
 void cmd_jcat(int argc, char** argv) {
@@ -1244,7 +1354,7 @@ void cmd_jwrite(int argc, char** argv) {
     }
     text[len++] = '\n';
     text[len] = 0;
-    if (!jafs.write_file(argv[1], (const uint8_t*)text, (uint32_t)len)) {
+    if (!jafs.write_file(argv[1], (const uint8_t*)text, (uint32_t)len, rtc_unix())) {
         con << "jwrite: " << jafs.error() << "\n";
         return;
     }

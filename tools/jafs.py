@@ -1,37 +1,51 @@
-"""JAFS: NovaOS Archive File System image writer.
+"""JAFS v2: NovaOS Archive File System image writer.
 
 Layout (all blocks are 512 bytes):
     block 0              superblock
-    block 1 .. 18        inode table (96 inodes, 96 bytes each)
-    block 19             block bitmap (one bit per block)
-    block 20 ..          data area
+    block 1 .. 24        inode table (96 inodes, 128 bytes each)
+    block 25             block bitmap (one bit per block)
+    block 26 ..          data area
 
-Inode (96 bytes):
+Inode (128 bytes):
     0   u16 type      0 = free, 1 = file, 2 = directory
-    2   u16 links
+    2   u16 flags     bit 0 = indirect block present
     4   u32 size      byte size
-    8   u32 nblocks   number of allocated blocks
-    12  u32 blocks[12] direct block numbers
+    8   u32 nblocks   number of *data* blocks (indirect block not counted)
+    12  u32 blocks[11] direct block numbers
+    56  u32 indirect  block of 128 u32 pointers (only if flags bit 0)
     60  u32 mtime     unix time
-    64  char name[32] UTF-8, NUL padded
+    64  u32 crc32     CRC-32 of the file contents
+    68  char name[56] UTF-8, NUL padded (up to 55 bytes)
+    124 u32 reserved
 
 A directory is a file whose data holds u32 inode numbers (128 per block).
+
+v2 advantages over v1 (and over FAT12):
+  * names up to 55 bytes of UTF-8 instead of 8.3
+  * files up to 11 + 128 blocks = 71,168 bytes, via one indirect block
+  * every file carries a CRC-32, so corruption is detectable
+  * real mtime taken from the RTC
 """
 
 import os
 import struct
 import time
+import zlib
 
 BLOCK = 512
 MAGIC = b"JAFS"
-INODE_SIZE = 96
+VERSION = 2
+INODE_SIZE = 128
 INODE_COUNT = 96
 INODE_TABLE_BLOCK = 1
 INODE_TABLE_BLOCKS = (INODE_COUNT * INODE_SIZE) // BLOCK
 BITMAP_BLOCK = INODE_TABLE_BLOCK + INODE_TABLE_BLOCKS
 DATA_START = BITMAP_BLOCK + 1
 ROOT_INODE = 1
-MAX_FILE_BLOCKS = 12
+DIRECT_BLOCKS = 11
+INDIRECT_SPAN = BLOCK // 4
+MAX_FILE_BLOCKS = DIRECT_BLOCKS + INDIRECT_SPAN
+NAME_BYTES = 55
 
 
 class JafsError(Exception):
@@ -45,7 +59,13 @@ class Node:
         self.data = data
         self.inode = 0
         self.blocks = []
+        self.indirect = 0
+        self.bsize = False
+        self.size = 0
         self.children = {}
+
+    def crc(self):
+        return zlib.crc32(self.data) & 0xFFFFFFFF
 
 
 def _tree(files):
@@ -63,7 +83,7 @@ def _tree(files):
             if cur.kind != 2:
                 raise JafsError(f"{path}: '{p}' is a file, not a directory")
         name = parts[-1]
-        if len(name.encode("utf-8")) > 31:
+        if len(name.encode("utf-8")) > NAME_BYTES:
             raise JafsError(f"name too long for JAFS: {name}")
         cur.children[name] = Node(name, 1, data)
     return root
@@ -106,43 +126,55 @@ def build(files, total_blocks, mtime=None, label="NOVAOS"):
                 start = None
         raise JafsError("JAFS image is full")
 
+    def _dir_payload(d):
+        return b"".join(struct.pack("<I", c.inode) for c in sorted(d.children.values(), key=lambda n: n.name))
+
     def alloc_node(n):
         n.data = n.data if n.kind == 1 else _dir_payload(n)
-        blocks = (len(n.data) + BLOCK - 1) // BLOCK
+        n.size = len(n.data)
+        blocks = (n.size + BLOCK - 1) // BLOCK
         if blocks > MAX_FILE_BLOCKS:
             raise JafsError(f"{n.name}: needs {blocks} blocks, max {MAX_FILE_BLOCKS}")
         n.blocks = alloc(blocks) if blocks else []
-
-    def _dir_payload(d):
-        return b"".join(struct.pack("<I", c.inode) for c in sorted(d.children.values(), key=lambda n: n.name))
+        n.bsize = blocks > DIRECT_BLOCKS
+        if n.bsize:
+            n.indirect = alloc(1)[0]
 
     def walk(n):
         yield n
         for c in sorted(n.children.values(), key=lambda x: x.name):
             yield from walk(c)
 
-    # root first (predictable block 20), then everything else
+    # root first (predictable block), then everything else
     alloc_node(root)
     for n in walk(root):
         if n is not root:
             alloc_node(n)
 
     img = bytearray(total_blocks * BLOCK)
-    sup = struct.pack("<4sHHIIIIIII", MAGIC, 1, BLOCK, total_blocks, INODE_COUNT,
+    sup = struct.pack("<4sHHIIIIIII", MAGIC, VERSION, BLOCK, total_blocks, INODE_COUNT,
                       INODE_TABLE_BLOCK, BITMAP_BLOCK, DATA_START, ROOT_INODE, mtime)
     img[0:len(sup)] = sup
-    img[32:64] = label.encode("utf-8")[:32].ljust(32, b"\0")
+    img[32:64] = label.encode("utf-8")[:31].ljust(32, b"\0")
 
     for n in [root] + [x for x in walk(root) if x is not root]:
         off = INODE_TABLE_BLOCK * BLOCK + n.inode * INODE_SIZE
-        rec = struct.pack("<HHII12I", n.kind, 1, len(n.data), len(n.blocks),
-                          *(n.blocks + [0] * (MAX_FILE_BLOCKS - len(n.blocks))))
-        rec += struct.pack("<I", mtime) + n.name.encode("utf-8")[:31].ljust(32, b"\0")
-        assert len(rec) == INODE_SIZE
+        flags = 1 if n.bsize else 0
+        direct = n.blocks[:DIRECT_BLOCKS]
+        rec = struct.pack("<HHII11I", n.kind, flags, n.size, len(n.blocks),
+                          *(direct + [0] * (DIRECT_BLOCKS - len(direct))))
+        rec += struct.pack("<III", n.indirect if n.bsize else 0, mtime, n.crc())
+        rec += n.name.encode("utf-8")[:NAME_BYTES].ljust(NAME_BYTES + 1, b"\0")
+        rec += b"\0\0\0\0"                               # pad to 128 bytes
+        assert len(rec) == INODE_SIZE, len(rec)
         img[off:off + INODE_SIZE] = rec
         for i, blk in enumerate(n.blocks):
             chunk = n.data[i * BLOCK:(i + 1) * BLOCK]
             img[blk * BLOCK:blk * BLOCK + len(chunk)] = chunk
+        if n.bsize:
+            ptrs = n.blocks[DIRECT_BLOCKS:]
+            ptr_payload = struct.pack("<%dI" % len(ptrs), *ptrs)
+            img[n.indirect * BLOCK:n.indirect * BLOCK + len(ptr_payload)] = ptr_payload
 
     bm = bytearray(BLOCK)
     for b, used in enumerate(bitmap):
@@ -151,7 +183,7 @@ def build(files, total_blocks, mtime=None, label="NOVAOS"):
     img[BITMAP_BLOCK * BLOCK:BITMAP_BLOCK * BLOCK + BLOCK] = bm
 
     return bytes(img), {"total_blocks": total_blocks, "used": sum(bitmap),
-                        "inodes": nxt - 1}
+                        "inodes": nxt - 1, "version": VERSION}
 
 
 def build_tree(directory, total_blocks, label="NOVAOS"):

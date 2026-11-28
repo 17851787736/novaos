@@ -7,11 +7,29 @@ namespace nova {
 Jafs jafs;
 const uint32_t kJafsLba = 8192;
 const uint32_t kJafsSectors = 2048;
-const uint8_t kJafsPartType = 0x4A;   /* 'J' - our own partition type byte */
+const uint8_t kJafsPartType = 0x4A;
+const uint32_t kJafsVersion = 2;
+const uint32_t kJafsInodeTableBlocks = 24;     /* 96 inodes x 128 B */   /* 'J' - our own partition type byte */
 
 namespace {
 const uint32_t kMagicPos = 0;
 const int kSuperLabelOff = 32;
+
+/* CRC-32 (IEEE 802.3, the same polynomial zip/PNG use).  No table: the
+ * kernel would rather spend a few cycles than 1 KiB of .rodata. */
+uint32_t crc32_update(uint32_t crc, const void* data, uint32_t len) {
+    const uint8_t* p = (const uint8_t*)data;
+    for (uint32_t i = 0; i < len; ++i) {
+        crc ^= p[i];
+        for (int k = 0; k < 8; ++k)
+            crc = (crc >> 1) ^ (0xEDB88320u & (uint32_t)(-(int32_t)(crc & 1)));
+    }
+    return crc;
+}
+
+uint32_t crc32_of(const void* data, uint32_t len) {
+    return ~crc32_update(0xFFFFFFFFu, data, len);
+}
 
 inline bool is_space(char c) { return c == ' ' || c == '\t'; }
 
@@ -89,11 +107,14 @@ bool Jafs::mount(uint32_t lba, uint32_t sectors) {
     if (raw[0] != 'J' || raw[1] != 'A' || raw[2] != 'F' || raw[3] != 'S')
         return fail("no JAFS magic at the start of the partition");
 
+    uint16_t version = (uint16_t)(raw[4] | (raw[5] << 8));
+    if (version != (uint16_t)kJafsVersion)
+        return fail("JAFS v1 image - rebuild the disk (builder writes v2)");
     total_blocks_ = kstd::read_u32(raw + 8);
     bitmap_block_ = kstd::read_u32(raw + 20);
     data_start_ = kstd::read_u32(raw + 24);
     root_inode_ = kstd::read_u32(raw + 28);
-    uint32_t inode_table = kstd::read_u32(raw + 16);
+    inode_table_ = kstd::read_u32(raw + 16);
 
     if (total_blocks_ == 0 || total_blocks_ > sectors_)
         return fail("superblock block count does not fit the partition");
@@ -101,7 +122,8 @@ bool Jafs::mount(uint32_t lba, uint32_t sectors) {
     for (int i = 0; i < 32; ++i) label_[i] = (char)raw[kSuperLabelOff + i];
     label_[31] = 0;
 
-    if (!blk_read(lba + inode_table, 18, (void*)inodes_)) return fail(blk_error());
+    if (!blk_read(lba + inode_table_, (uint32_t)kJafsInodeTableBlocks, (void*)inodes_))
+        return fail(blk_error());
     if (!blk_read(lba + bitmap_block_, 1, (void*)bitmap_)) return fail(blk_error());
 
     mounted_ = true;
@@ -120,6 +142,7 @@ bool Jafs::info(JafsInfo* out) {
     out->block_size = kBlockBytes;
     out->data_start = data_start_;
     out->root_inode = root_inode_;
+    out->version = kJafsVersion;
     for (int i = 0; i < 32; ++i) out->label[i] = label_[i];
     return true;
 }
@@ -132,16 +155,31 @@ uint16_t Jafs::inode_type(int ino) const {
 uint32_t Jafs::inode_size(int ino) const {
     return kstd::read_u32(inodes_ + ino * kInodeSize + 4);
 }
-uint32_t Jafs::inode_block(int ino, int i) const {
-    return kstd::read_u32(inodes_ + ino * kInodeSize + 12 + i * 4);
+uint32_t Jafs::inode_indirect(int ino) const {
+    return kstd::read_u32(inodes_ + ino * kInodeSize + 56);
+}
+uint32_t Jafs::inode_crc(int ino) const {
+    return kstd::read_u32(inodes_ + ino * kInodeSize + 64);
+}
+uint32_t Jafs::inode_mtime(int ino) const {
+    return kstd::read_u32(inodes_ + ino * kInodeSize + 60);
+}
+/* Data block i: the first 11 live in the inode, the rest in the indirect block. */
+uint32_t Jafs::inode_block(int ino, int i) {
+    if (i < kDirectBlocks) return kstd::read_u32(inodes_ + ino * kInodeSize + 12 + i * 4);
+    uint32_t ind = inode_indirect(ino);
+    if (!ind) return 0;
+    uint8_t ptr[512];
+    if (!read_block(ind, ptr)) return 0;
+    return kstd::read_u32(ptr + (i - kDirectBlocks) * 4);
 }
 const char* Jafs::inode_name(int ino) const {
-    return (const char*)(inodes_ + ino * kInodeSize + 64);
+    return (const char*)(inodes_ + ino * kInodeSize + 68);
 }
 
 bool Jafs::flush_inode(int ino) {
-    /* write just the 96 bytes that belong to this inode */
-    uint32_t block = 1 + (uint32_t)(ino * kInodeSize / kBlockBytes);
+    /* write just the 128 bytes that belong to this inode */
+    uint32_t block = inode_table_ + (uint32_t)(ino * kInodeSize / kBlockBytes);
     uint32_t off = (uint32_t)((ino * kInodeSize) % kBlockBytes);
     if (!read_block(block, block_)) return false;
     kstd::copy_bytes(block_ + off, inodes_ + ino * kInodeSize, kInodeSize);
@@ -157,8 +195,12 @@ int Jafs::free_inode() {
 }
 
 int Jafs::alloc_block() {
-    for (uint32_t b = data_start_; b < total_blocks_; ++b)
-        if (!(bitmap_[b / 8] & (1 << (b % 8)))) return (int)b;
+    for (uint32_t b = data_start_; b < total_blocks_; ++b) {
+        if (!(bitmap_[b / 8] & (1 << (b % 8)))) {
+            bitmap_[b / 8] |= (uint8_t)(1 << (b % 8));   /* reserve it right away */
+            return (int)b;
+        }
+    }
     return -1;
 }
 
@@ -279,10 +321,11 @@ bool Jafs::stat(const char* path, JafsStat* out) {
     out->size = inode_size(ino);
     out->type = inode_type(ino);
     out->nblocks = kstd::read_u32(inodes_ + ino * kInodeSize + 8);
-    out->mtime = kstd::read_u32(inodes_ + ino * kInodeSize + 60);
+    out->mtime = inode_mtime(ino);
+    out->crc = inode_crc(ino);
     const char* nm = inode_name(ino);
     int i = 0;
-    for (; i < 31 && nm[i]; ++i) out->name[i] = nm[i];
+    for (; i < 55 && nm[i]; ++i) out->name[i] = nm[i];
     out->name[i] = 0;
     return true;
 }
@@ -305,10 +348,11 @@ int Jafs::scan_dir(int dir, JafsStat* out, int max, char* err, int errlen) {
                 st.size = inode_size((int)ino);
                 st.type = inode_type((int)ino);
                 st.nblocks = kstd::read_u32(inodes_ + ino * kInodeSize + 8);
-                st.mtime = kstd::read_u32(inodes_ + ino * kInodeSize + 60);
+                st.mtime = inode_mtime((int)ino);
+                st.crc = inode_crc((int)ino);
                 const char* nm = inode_name((int)ino);
                 int i = 0;
-                for (; i < 31 && nm[i]; ++i) st.name[i] = nm[i];
+                for (; i < 55 && nm[i]; ++i) st.name[i] = nm[i];
                 st.name[i] = 0;
             }
             ++count;
@@ -343,21 +387,26 @@ bool Jafs::read_file(const char* path, uint8_t* buf, uint32_t max, uint32_t* siz
     if (len > max) return fail("file larger than the buffer");
     uint32_t nblocks = (len + kBlockBytes - 1) / kBlockBytes;
     for (uint32_t b = 0; b < nblocks; ++b) {
-        if (!read_block(inode_block(ino, (int)b), block_)) return false;
+        uint32_t blk = inode_block(ino, (int)b);
+        if (!blk) return fail("hole in the block chain");
+        if (!read_block(blk, block_)) return false;
         uint32_t chunk = len - b * kBlockBytes;
         if (chunk > kBlockBytes) chunk = kBlockBytes;
         kstd::copy_bytes(buf + b * kBlockBytes, block_, chunk);
     }
     *size = len;
+    /* integrity check: a file whose CRC does not match is reported, not silently used */
+    uint32_t crc = crc32_of(buf, len);
+    if (crc != inode_crc(ino)) return fail("file is corrupt (CRC mismatch)");
     return true;
 }
 
 /* --- mutation --------------------------------------------------------- */
-bool Jafs::write_file(const char* path, const uint8_t* data, uint32_t len) {
+bool Jafs::write_file(const char* path, const uint8_t* data, uint32_t len, uint32_t mtime) {
     if (!mounted_) return fail("not mounted");
-    if (len > (uint32_t)(kMaxBlocks * kBlockBytes)) return fail("file too large (max 6 KiB)");
+    if (len > (uint32_t)(kMaxBlocks * kBlockBytes)) return fail("file too large (max 71 KiB)");
 
-    char parent[64], leaf[32];
+    char parent[64], leaf[64];
     const char* slash = nullptr;
     for (const char* p = path; *p; ++p) if (*p == '/') slash = p;
     if (slash) {
@@ -367,12 +416,12 @@ bool Jafs::write_file(const char* path, const uint8_t* data, uint32_t len) {
         parent[n] = 0;
         const char* l = slash + 1;
         int m = 0;
-        while (*l && m < 31) leaf[m++] = *l++;
+        while (*l && m < 55) leaf[m++] = *l++;
         leaf[m] = 0;
     } else {
         kstd::copy(parent, "/", sizeof(parent));
         int m = 0;
-        while (path[m] && m < 31) { leaf[m] = path[m]; ++m; }
+        while (path[m] && m < 55) { leaf[m] = path[m]; ++m; }
         leaf[m] = 0;
     }
     if (!leaf[0]) return fail("empty file name");
@@ -380,26 +429,30 @@ bool Jafs::write_file(const char* path, const uint8_t* data, uint32_t len) {
     if (dir < 0 || inode_type(dir) != 2) return fail("no such directory");
 
     int ino = dir_lookup(dir, leaf);
+    bool is_new = false;
     if (ino < 0) {
         ino = free_inode();
         if (ino < 0) return fail("no free inode");
         kstd::fill_bytes(inodes_ + ino * kInodeSize, 0, kInodeSize);
         *(uint16_t*)(inodes_ + ino * kInodeSize) = 1;
-        kstd::copy_bytes(inodes_ + ino * kInodeSize + 64, leaf, (uint32_t)(kstd::strlen(leaf) + 1));
-        if (!dir_add(dir, leaf, ino)) return false;
-    } else {
-        /* free the old blocks and reuse the inode */
-        uint32_t old = kstd::read_u32(inodes_ + ino * kInodeSize + 8);
-        for (uint32_t i = 0; i < old && i < (uint32_t)kMaxBlocks; ++i)
-            free_block(inode_block(ino, (int)i));
+        kstd::copy_bytes(inodes_ + ino * kInodeSize + 68, leaf, (uint32_t)(kstd::strlen(leaf) + 1));
+        is_new = true;
     }
 
+    /* allocate the new chain first, so the old file stays intact if we fail */
     uint32_t nblocks = (len + kBlockBytes - 1) / kBlockBytes;
     int blocks[kMaxBlocks] = {};
     for (uint32_t i = 0; i < nblocks; ++i) {
         blocks[i] = alloc_block();
         if (blocks[i] < 0) return fail("disk full");
     }
+    int indirect = -1;
+    if (nblocks > (uint32_t)kDirectBlocks) {
+        indirect = alloc_block();
+        if (indirect < 0) return fail("disk full");
+    }
+
+    /* data first ... */
     for (uint32_t b = 0; b < nblocks; ++b) {
         uint32_t chunk = len - b * kBlockBytes;
         if (chunk > kBlockBytes) chunk = kBlockBytes;
@@ -407,13 +460,45 @@ bool Jafs::write_file(const char* path, const uint8_t* data, uint32_t len) {
         kstd::copy_bytes(block_, data + b * kBlockBytes, chunk);
         if (!write_block((uint32_t)blocks[b], block_)) return false;
     }
+    if (indirect >= 0) {
+        kstd::fill_bytes(block_, 0, kBlockBytes);
+        for (uint32_t i = (uint32_t)kDirectBlocks; i < nblocks; ++i)
+            kstd::write_u32(block_ + (i - kDirectBlocks) * 4, (uint32_t)blocks[i]);
+        if (!write_block((uint32_t)indirect, block_)) return false;
+    }
+
+    /* ... then retire the old chain, then touch the inode last.  A crash before
+     * the inode write leaves the old file exactly as it was. */
+    uint32_t prev_n = kstd::read_u32(inodes_ + ino * kInodeSize + 8);
+    uint32_t prev_flags = *(uint16_t*)(inodes_ + ino * kInodeSize + 2);
+    uint32_t prev_ind = inode_indirect(ino);
+    if (!is_new) {
+        for (uint32_t i = 0; i < prev_n && i < (uint32_t)kDirectBlocks; ++i)
+            free_block(inode_block(ino, (int)i));
+        if (prev_flags & 1) {
+            uint8_t ptr[512];
+            if (read_block(prev_ind, ptr)) {
+                for (int i = 0; i < kIndirectSpan; ++i) {
+                    uint32_t b = kstd::read_u32(ptr + i * 4);
+                    if (b) free_block(b);
+                }
+            }
+            free_block(prev_ind);
+        }
+    }
 
     uint8_t* rec = inodes_ + ino * kInodeSize;
     kstd::write_u32(rec + 4, len);
     kstd::write_u32(rec + 8, nblocks);
-    for (int i = 0; i < kMaxBlocks; ++i)
-        kstd::write_u32(rec + 12 + i * 4, i < (int)nblocks ? (uint32_t)blocks[i] : 0);
-    kstd::write_u32(rec + 60, 0);
+    *(uint16_t*)(rec + 2) = (uint16_t)(indirect >= 0 ? 1 : 0);
+    for (int i = 0; i < kDirectBlocks; ++i)
+        kstd::write_u32(rec + 12 + i * 4,
+                        i < (int)nblocks ? (uint32_t)blocks[i] : 0);
+    kstd::write_u32(rec + 56, indirect >= 0 ? (uint32_t)indirect : 0);
+    kstd::write_u32(rec + 60, mtime);
+    kstd::write_u32(rec + 64, crc32_of(data, len));
+
+    if (is_new && !dir_add(dir, leaf, ino)) return false;
     if (!flush_inode(ino)) return false;
     return flush_bitmap();
 }
@@ -431,12 +516,12 @@ bool Jafs::mkdir(const char* path) {
         parent[n] = 0;
         const char* l = slash + 1;
         int m = 0;
-        while (*l && m < 31) leaf[m++] = *l++;
+        while (*l && m < 55) leaf[m++] = *l++;
         leaf[m] = 0;
     } else {
         kstd::copy(parent, "/", sizeof(parent));
         int m = 0;
-        while (path[m] && m < 31) { leaf[m] = path[m]; ++m; }
+        while (path[m] && m < 55) { leaf[m] = path[m]; ++m; }
         leaf[m] = 0;
     }
     int dir = resolve(parent);
@@ -445,7 +530,7 @@ bool Jafs::mkdir(const char* path) {
     if (ino < 0) return fail("no free inode");
     kstd::fill_bytes(inodes_ + ino * kInodeSize, 0, kInodeSize);
     *(uint16_t*)(inodes_ + ino * kInodeSize) = 2;
-    kstd::copy_bytes(inodes_ + ino * kInodeSize + 64, leaf, (uint32_t)(kstd::strlen(leaf) + 1));
+    kstd::copy_bytes(inodes_ + ino * kInodeSize + 68, leaf, (uint32_t)(kstd::strlen(leaf) + 1));
     if (!dir_add(dir, leaf, ino)) return false;
     return flush_inode(ino);
 }
@@ -466,12 +551,12 @@ bool Jafs::remove(const char* path) {
         parent[n] = 0;
         const char* l = slash + 1;
         int m = 0;
-        while (*l && m < 31) leaf[m++] = *l++;
+        while (*l && m < 55) leaf[m++] = *l++;
         leaf[m] = 0;
     } else {
         kstd::copy(parent, "/", sizeof(parent));
         int m = 0;
-        while (path[m] && m < 31) { leaf[m] = path[m]; ++m; }
+        while (path[m] && m < 55) { leaf[m] = path[m]; ++m; }
         leaf[m] = 0;
     }
     int dir = resolve(parent);
@@ -480,10 +565,45 @@ bool Jafs::remove(const char* path) {
     uint32_t nblocks = kstd::read_u32(inodes_ + ino * kInodeSize + 8);
     for (uint32_t i = 0; i < nblocks && i < (uint32_t)kMaxBlocks; ++i)
         free_block(inode_block(ino, (int)i));
+    if (*(uint16_t*)(inodes_ + ino * kInodeSize + 2) & 1)
+        free_block(inode_indirect(ino));            /* the pointer block itself */
     if (!dir_remove(dir, ino)) return false;
     kstd::fill_bytes(inodes_ + ino * kInodeSize, 0, kInodeSize);
     if (!flush_inode(ino)) return false;
     return flush_bitmap();
+}
+
+
+int Jafs::check_all(int* out_bad, char* bad_name, int bad_len) {
+    if (!mounted_) { fail("not mounted"); return -1; }
+    int checked = 0;
+    int bad = 0;
+    for (int ino = 2; ino < kInodeCount; ++ino) {
+        if (inode_type(ino) != 1) continue;
+        uint32_t len = inode_size(ino);
+        uint32_t nblocks = (len + kBlockBytes - 1) / kBlockBytes;
+        uint32_t crc = 0xFFFFFFFFu;
+        bool read_ok = true;
+        for (uint32_t b = 0; b < nblocks && read_ok; ++b) {
+            uint32_t blk = inode_block(ino, (int)b);
+            if (!blk || !read_block(blk, block_)) { read_ok = false; break; }
+            uint32_t chunk = len - b * kBlockBytes;
+            if (chunk > kBlockBytes) chunk = kBlockBytes;
+            crc = crc32_update(crc, block_, chunk);
+        }
+        ++checked;
+        if (!read_ok || (~crc) != inode_crc(ino)) {
+            if (bad == 0 && bad_name) {
+                const char* nm = inode_name(ino);
+                int i = 0;
+                for (; i < bad_len - 1 && nm[i]; ++i) bad_name[i] = nm[i];
+                bad_name[i] = 0;
+            }
+            ++bad;
+        }
+    }
+    if (out_bad) *out_bad = bad;
+    return checked;
 }
 
 }  // namespace nova

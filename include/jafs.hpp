@@ -4,11 +4,12 @@
 namespace nova {
 
 struct JafsStat {
-    char name[32];
+    char name[64];
     uint32_t inode;
     uint32_t size;
     uint32_t nblocks;
     uint32_t mtime;
+    uint32_t crc;
     uint16_t type;          /* 1 file, 2 directory */
 };
 
@@ -19,6 +20,7 @@ struct JafsInfo {
     uint32_t block_size;
     uint32_t data_start;
     uint32_t root_inode;
+    uint32_t version;
     char label[32];
 };
 
@@ -44,14 +46,19 @@ public:
     int find(const char* path);
     bool stat(const char* path, JafsStat* out);
     bool read_file(const char* path, uint8_t* buf, uint32_t max, uint32_t* size);
-    bool write_file(const char* path, const uint8_t* data, uint32_t len);
+    bool write_file(const char* path, const uint8_t* data, uint32_t len, uint32_t mtime = 0);
+    /* CRC-32 of every file in the tree; returns files checked, -1 on error.
+     * out_bad receives the number of files whose stored checksum is wrong. */
+    int check_all(int* out_bad, char* bad_name, int bad_len);
     bool mkdir(const char* path);
     bool remove(const char* path);
 
 private:
     static const int kInodeCount = 96;
-    static const int kInodeSize = 96;
-    static const int kMaxBlocks = 12;
+    static const int kInodeSize = 128;
+    static const int kDirectBlocks = 11;
+    static const int kIndirectSpan = 128;              /* 512 B block / 4 */
+    static const int kMaxBlocks = kDirectBlocks + kIndirectSpan;
     static const int kBlockBytes = 512;
 
     uint32_t lba_ = 0;
@@ -64,6 +71,7 @@ private:
     uint32_t data_start_ = 0;
     uint32_t bitmap_block_ = 0;
     uint32_t root_inode_ = 1;
+    uint32_t inode_table_ = 1;
     char label_[32] = {};
 
     uint8_t bitmap_[512] = {};
@@ -77,7 +85,10 @@ private:
 
     uint16_t inode_type(int ino) const;
     uint32_t inode_size(int ino) const;
-    uint32_t inode_block(int ino, int i) const;
+    uint32_t inode_block(int ino, int i);
+    uint32_t inode_indirect(int ino) const;
+    uint32_t inode_crc(int ino) const;
+    uint32_t inode_mtime(int ino) const;
     const char* inode_name(int ino) const;
     int free_inode();
     int alloc_block();
@@ -93,5 +104,6 @@ extern Jafs jafs;
 extern const uint32_t kJafsLba;
 extern const uint32_t kJafsSectors;
 extern const uint8_t kJafsPartType;
+extern const uint32_t kJafsVersion;
 
 }  // namespace nova
