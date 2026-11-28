@@ -146,6 +146,10 @@ void Keyboard::handle_scancode(uint8_t code) {
     ++info_.events;
     info_.last_code = code;
 
+    /* 0xFF is the "controller has nothing" byte that some BIOSes and VM
+     * keyboards hand out; 0x00 is a phantom.  Neither is a real key. */
+    if (code == 0x00 || code == 0xFF) return;
+
     if (code == 0xE0 || code == 0xE1) { pending_prefix_ = true; return; }
 
     bool release = (code & 0x80) != 0;
@@ -187,7 +191,10 @@ void Keyboard::handle_scancode(uint8_t code) {
             return;   /* scroll lock: ignored, but at least not a stray glyph */
         default: break;
     }
-    if (release) return;
+    if (release) {
+        if (make == last_make_) repeat_ = 0;
+        return;
+    }
 
     /* Numpad block 0x47..0x53 behaves as digits with Num Lock, otherwise as
      * cursor navigation.  Mapping them explicitly kills the "numpad garbage"
@@ -224,6 +231,16 @@ void Keyboard::handle_scancode(uint8_t code) {
     if (c && ctrl_) {
         if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) c = (char)(c & 0x1F);
     }
+    /* Guard against a stuck key: if the same make code arrives again and again
+     * with no release in between (seen with some VM keyboards feeding a held
+     * key forever), stop flooding the shell after 8 repeats. */
+    if (make == last_make_) {
+        if (++repeat_ > 8) return;
+    } else {
+        last_make_ = make;
+        repeat_ = 0;
+    }
+
     if (c) push((int)(unsigned char)c);
 }
 

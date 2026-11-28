@@ -46,6 +46,8 @@ public:
 
 private:
     static const unsigned kBufferSize = 256;
+    uint8_t last_make_ = 0;   /* previous make code, for the stuck-key guard */
+    uint8_t repeat_ = 0;
     int buffer_[kBufferSize] = {};
     unsigned head_ = 0, tail_ = 0;
 

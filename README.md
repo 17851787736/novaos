@@ -339,6 +339,27 @@ shell 等待按键的循环里还有 `mouse.poll()` 轮询兜底，防止某些�
 6. **引导扇区再也长不大**：`.text` 358 字节 + 64 字节分区表后只剩 90 字节余量，
    `boot.ld` 里 `ASSERT(SIZEOF(.text) <= 446)` 超界时直接构建失败。
 
+## 9.0 起不来时先看这四行
+
+开机横幅下面这几行就是自检结果，出错时不用猜：
+
+```
+ pci 0:0 8086:1237 cl=60000        <- 主板芯片组（i440fx）
+ pci 2:0 1234:1111 cl=30000        <- 显卡；1234:1111 才是 Bochs/QEMU 标准 VGA
+ ata: ok (primary master)          <- 磁盘挂在哪
+ vbe: available mode 0xf01         <- 图形模式
+```
+
+- `ata: not probed` / `no ATA drive at 1f0/170`：磁盘不在 IDE 口上。
+  驱动会依次试 `主/从 × 第一/第二` 四个槽位，四个都没有就说明磁盘被挂成了
+  SCSI / USB / virtio，SeaBIOS 能启动它，但内核的 ATA 端口读写碰不到它。
+  UTM 里把驱动器接口改回 **IDE** 即可。
+- `vbe: missing mode 0x0`：显卡不是 Bochs/QEMU VBE（`cl=30000` 但 id 不是
+  `1234:1111`，例如 Cirrus `1013:00b8`）。中文界面必须走 640×480×32 图形，
+  所以 UTM 的显示卡要选 **VGA**，不要 Cirrus / virtio-gpu。
+- `fat12 / jafs: not mounted`：先看 `ata:` 那行的槽位对不对。
+- `pci` 只列出前 12 个功能，够判断磁盘/显卡在哪一类设备上了。
+
 ## 9.1 v0.3 踩的新坑
 
 1. **BIOS `int 10h` 真的不要碰**：unreal mode 跳板 + 16 位 stub 写了两版，`movw $imm,%ds` 非法、

@@ -9,6 +9,7 @@
 #include "kstd.hpp"
 #include "ata.hpp"
 #include "fat12.hpp"
+#include "pci.hpp"
 #include "jaj.hpp"
 #include "mouse.hpp"
 #include "vbe.hpp"
@@ -1385,7 +1386,11 @@ extern "C" void kmain() {
     con.set_overlay_erase(mouse_hide);
 
     con.set_color(Console::DarkGray);
-    con << " ata: " << ata.last_error() << "\n";
+    pci_dump(con);
+    ata.init();
+    con << " ata: " << ata.last_error();
+    if (ata.last_error()[0] == 'o' && ata.last_error()[1] == 'k') con << " (" << ata.where() << ")";
+    con << "\n";
     if (fs.mount()) {
         con << " fat12: mounted at LBA " << fs.part_lba() << ", "
             << fs.cluster_count() << " clusters\n";
