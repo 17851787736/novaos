@@ -19,6 +19,13 @@ public:
     bool init();                     /* from the VBE mode info, after set_mode */
     const GfxMode& mode() const { return m_; }
     bool active() const { return m_.active; }
+    uint32_t* buffer() const { return buf_; }
+
+    /* Everything is drawn into an off-screen buffer and copied to the real
+     * framebuffer by present(), so a frame never shows half-drawn content. */
+    void present();
+    void deactivate() { m_.active = false; }
+    void scroll_up(int pixels, uint32_t fill);
 
     void clear(uint32_t rgb);
     void pixel(int x, int y, uint32_t rgb);
@@ -43,6 +50,10 @@ public:
 
 private:
     GfxMode m_;
+    uint32_t* buf_ = nullptr;    /* back buffer, fixed physical page */
+
+    uint32_t* at(int x, int y) { return buf_ + (uint32_t)y * m_.width + (uint32_t)x; }
+    const uint32_t* at(int x, int y) const { return buf_ + (uint32_t)y * m_.width + (uint32_t)x; }
 };
 
 extern Gfx gfx;

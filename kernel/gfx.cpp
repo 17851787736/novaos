@@ -21,6 +21,10 @@ const uint32_t kPalette[16] = {
 
 uint32_t Gfx::palette(uint8_t index) { return kPalette[index & 0x0F]; }
 
+/* The back buffer lives at a fixed physical address instead of .bss: 800x600x32
+ * is 1.9 MiB and growing .bss again would run into the kernel stack. */
+constexpr uint32_t kBackPhys = 0x00400000;
+
 bool Gfx::init() {
     const VbeInfo& info = vbe_info();
     m_ = GfxMode();
@@ -32,27 +36,47 @@ bool Gfx::init() {
     m_.width = info.mode_info.width;
     m_.height = info.mode_info.height;
     m_.bpp = info.mode_info.bpp;
+    buf_ = reinterpret_cast<uint32_t*>(kBackPhys);
     m_.cols = (uint16_t)(m_.width / m_.cell_w);
     m_.rows = (uint16_t)(m_.height / m_.cell_h);
     return true;
 }
 
+void Gfx::present() {
+    if (!m_.active || !buf_) return;
+    for (uint16_t y = 0; y < m_.height; ++y) {
+        uint32_t* dst = (uint32_t*)(m_.fb + (uint32_t)y * m_.pitch);
+        const uint32_t* src = buf_ + (size_t)y * m_.width;
+        for (uint16_t x = 0; x < m_.width; ++x) dst[x] = src[x];
+    }
+}
+
+void Gfx::scroll_up(int pixels, uint32_t fill) {
+    if (!m_.active || !buf_) return;
+    if (pixels <= 0 || pixels >= (int)m_.height) { clear(fill); return; }
+    uint32_t words = (uint32_t)(m_.height - pixels) * m_.width;
+    const uint32_t* src = buf_ + (uint32_t)pixels * m_.width;
+    uint32_t* dst = buf_;
+    for (uint32_t i = 0; i < words; ++i) dst[i] = src[i];
+    fill_rect(0, (int)m_.height - pixels, (int)m_.width, pixels, fill);
+}
+
 void Gfx::clear(uint32_t rgb) {
     if (!m_.active) return;
     for (uint16_t y = 0; y < m_.height; ++y) {
-        uint32_t* row = (uint32_t*)(m_.fb + (uint32_t)y * m_.pitch);
+        uint32_t* row = at(0, y);
         for (uint16_t x = 0; x < m_.width; ++x) row[x] = rgb;
     }
 }
 
 void Gfx::pixel(int x, int y, uint32_t rgb) {
     if (!m_.active || x < 0 || y < 0 || x >= (int)m_.width || y >= (int)m_.height) return;
-    *(uint32_t*)(m_.fb + (uint32_t)y * m_.pitch + (uint32_t)x * 4) = rgb;
+    *at(x, y) = rgb;
 }
 
 uint32_t Gfx::pixel_at(int x, int y) const {
     if (!m_.active || x < 0 || y < 0 || x >= (int)m_.width || y >= (int)m_.height) return 0;
-    return *(uint32_t*)(m_.fb + (uint32_t)y * m_.pitch + (uint32_t)x * 4);
+    return *at(x, y);
 }
 
 void Gfx::fill_rect(int x, int y, int w, int h, uint32_t rgb) {
@@ -63,7 +87,7 @@ void Gfx::fill_rect(int x, int y, int w, int h, uint32_t rgb) {
     if (y + h > (int)m_.height) h = (int)m_.height - y;
     if (w <= 0 || h <= 0) return;
     for (int row = 0; row < h; ++row) {
-        uint32_t* dst = (uint32_t*)(m_.fb + (uint32_t)(y + row) * m_.pitch + (uint32_t)x * 4);
+        uint32_t* dst = at(x, y + row);
         for (int col = 0; col < w; ++col) dst[col] = rgb;
     }
 }
@@ -99,7 +123,7 @@ void Gfx::draw_char(int col, int row, char ch, uint32_t fg, uint32_t bg) {
     int y0 = row * m_.cell_h;
     for (int y = 0; y < m_.cell_h; ++y) {
         uint8_t bits = glyph[y];
-        uint32_t* dst = (uint32_t*)(m_.fb + (uint32_t)(y0 + y) * m_.pitch + (uint32_t)x0 * 4);
+        uint32_t* dst = at(x0, y0 + y);
         for (int x = 0; x < m_.cell_w; ++x)
             dst[x] = (bits & (0x80 >> x)) ? fg : bg;
     }
@@ -134,7 +158,7 @@ bool Gfx::save(int x, int y, int w, int h, uint32_t* out) {
     if (!m_.active || !out) return false;
     if (x < 0 || y < 0 || x + w > (int)m_.width || y + h > (int)m_.height) return false;
     for (int row = 0; row < h; ++row) {
-        const uint32_t* src = (const uint32_t*)(m_.fb + (uint32_t)(y + row) * m_.pitch + (uint32_t)x * 4);
+        const uint32_t* src = at(x, y + row);
         for (int col = 0; col < w; ++col) out[row * w + col] = src[col];
     }
     return true;
@@ -144,7 +168,7 @@ void Gfx::restore(int x, int y, int w, int h, const uint32_t* in) {
     if (!m_.active || !in) return;
     if (x < 0 || y < 0 || x + w > (int)m_.width || y + h > (int)m_.height) return;
     for (int row = 0; row < h; ++row) {
-        uint32_t* dst = (uint32_t*)(m_.fb + (uint32_t)(y + row) * m_.pitch + (uint32_t)x * 4);
+        uint32_t* dst = at(x, y + row);
         for (int col = 0; col < w; ++col) dst[col] = in[row * w + col];
     }
 }

@@ -42,6 +42,7 @@ void Console::use_gfx(bool on) {
         rows_ = gfx.mode().rows;
         row_ = col_ = 0;
     } else {
+        gfx.deactivate();       /* stop the mouse overlay from poking the LFB */
         gfx_ = false;
         rows_ = HEIGHT;
         row_ = col_ = 0;
@@ -67,6 +68,7 @@ void Console::plot(unsigned row, unsigned col, char ch, uint8_t attr) {
         gfx.draw_char((int)col, (int)row, ch,
                       Gfx::palette((uint8_t)(attr & 0x0F)),
                       Gfx::palette((uint8_t)(attr >> 4)));
+        dirty_ = true;
     } else {
         mem_[row * WIDTH + col] = (uint16_t)((uint8_t)ch | ((uint16_t)attr << 8));
     }
@@ -117,7 +119,7 @@ void Console::putc(char c) {
     if (row_ >= rows_) row_ = rows_ - 1;
     if (col_ >= WIDTH) { col_ = 0; if (++row_ >= rows_) scroll(); }
 
-    if (c == '\n') { newline(); sync_cursor(); return; }
+    if (c == '\n') { newline(); sync_cursor(); flush(); return; }
     if (c == '\r') return;
     if (c == '\t') {
         for (int i = 0; i < 4; ++i) putc(' ');
@@ -128,11 +130,20 @@ void Console::putc(char c) {
         else if (row_ > 0) { --row_; col_ = WIDTH - 1; }
         plot(row_, col_, ' ', (uint8_t)((color_ & 0x0F) | (color_ << 4)));
         sync_cursor();
+        flush();
         return;
     }
     plot(row_, col_, c, color_);
     if (++col_ >= WIDTH) newline();
     sync_cursor();
+    flush();
+}
+
+/* One blit per character would be wasteful when a whole screen is being
+ * repainted (replay_text_buffer does 80x25 of them), so the present call is
+ * explicit: plot() only marks the buffer dirty. */
+void Console::flush() {
+    if (gfx_ && dirty_) { dirty_ = false; gfx.present(); }
 }
 
 void Console::put_wide(uint32_t cp) {
@@ -168,6 +179,8 @@ void Console::replay_text_buffer(const uint16_t* cells, unsigned src_rows) {
             if (!ch) ch = ' ';
             plot(y, x, ch, attr);
         }
+    dirty_ = true;
+    flush();
     row_ = rows;
     if (row_ >= rows_) row_ = rows_ - 1;
     col_ = 0;

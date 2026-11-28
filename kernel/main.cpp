@@ -392,7 +392,7 @@ void cmd_echo(int argc, char** argv) {
 void cmd_banner(int, char**);
 
 void cmd_ver(int, char**) {
-    con << "NovaOS 0.5\n";
+    con << "NovaOS 0.6\n";
     con << "  kernel   : 32-bit x86, freestanding C++ (" << __VERSION__ << ")\n";
     con << "  loaded at: 0x10000, end 0x";
     con.write_hex((uint32_t)&_kernel_end);
@@ -400,7 +400,7 @@ void cmd_ver(int, char**) {
     con << "  v0.2     : ATA PIO rw, FAT12, mouse, .jaj/.jsh loader\n";
     con << "  v0.3     : VBE linear fb, floppy, ATAPI+ISO9660, SB16 wav/mp3\n";
     con << "  v0.4     : help paging, JAFS (read/write), zh UI with 16x16 CJK font\n";
-    con << "  v0.5     : JAFS v2 - own MBR partition (0x4A), 55-byte UTF-8 names,\n";
+    con << "  v0.6     : double buffered framebuffer, 800x600x32, clean text restore,\n";
     con << "             71 KiB files via an indirect block, CRC-32 per file, real mtime\n";
 }
 
@@ -421,7 +421,7 @@ void cmd_mem(int, char**) {
     con.write_hex(heap_end);
     con << "  (" << (kHeapSize / 1024) << " KiB, bump allocator)\n";
     con << "heap used: " << g_heap_used << " bytes\n";
-    con << "stack    : 0x00200000 (grows down)\n";
+    con << "stack    : 0x00800000 (grows down)\n";
     con << "vga      : 0x000B8000 (" << Console::WIDTH << "x" << Console::HEIGHT << " cells)\n";
 }
 
@@ -1002,7 +1002,9 @@ void leave_gfx() {
     if (!vbe_set_mode(0x03)) { con << "gfx: could not restore VGA text mode\n"; return; }
     con.use_gfx(false);
     con.blit_text(g_text_snapshot, 25);
-    con << "gfx: back to VGA text mode (font reloaded)\n";
+    con << "gfx: back to VGA text mode (font reloaded) [cell0=0x";
+    con.write_hex((uint32_t)*(volatile uint16_t*)0xB8000);
+    con << "]\n";
 }
 
 void cmd_gfx(int argc, char** argv) {
@@ -1010,6 +1012,9 @@ void cmd_gfx(int argc, char** argv) {
         const VbeInfo& i = vbe_info();
         con << "VBE      : " << (i.available ? "available" : "not available")
             << " v" << ((i.version >> 8) & 0xFF) << "." << ((i.version >> 4) & 0x0F) << "\n";
+        con << "buffer   : 0x";
+        con.write_hex((uint32_t)(uintptr_t)gfx.buffer());
+        con << " (" << (gfx.active() ? "active" : "not active") << ")\n";
         if (i.available) {
             con << "vendor   : " << i.vendor << "\n";
             con << "product  : " << i.product << "\n";
@@ -1045,21 +1050,23 @@ void cmd_demo(int, char**) {
     gfx.clear(0x101820);
     for (int i = 0; i < 16; ++i)
         gfx.fill_rect(16 + i * 38, 24, 36, 40, Gfx::palette((uint8_t)i));
-    gfx.draw_text(2, 5, "NovaOS 0.5  linear framebuffer + JAFS partition demo", 0xFFFFFF, 0x101820);
+    gfx.draw_text(2, 5, "NovaOS 0.6  double buffered framebuffer at 800x600x32", 0xFFFFFF, 0x101820);
     gfx.draw_text(2, 6, "16-colour palette, rects, lines, 8x16 font", 0x9FE0FF, 0x101820);
     for (int i = 0; i < 40; ++i) {
         uint32_t c = ((uint32_t)(i * 6) << 16) | ((uint32_t)(255 - i * 6) << 8) | 0x60;
-        gfx.line(20, 400, 20 + i * 15, 460 - (i % 2) * 0, c);
+        gfx.line(20, (int)m.height - 80, 20 + i * (int)m.width / 40, (int)m.height - 20, c);
     }
     gfx.frame_rect(8, 8, m.width - 16, m.height - 16, 0x00FFAA);
     con.set_cursor(m.rows - 3, 0);
     /* a sine-ish wave drawn with integer maths */
     int prev_y = 0;
     for (int x = 0; x < (int)m.width; ++x) {
-        int y = 300 + ((x * 7) % 90) - 45;
+        int y = (int)m.height / 2 + ((x * 7) % 90) - 45;
         if (x) gfx.line(x - 1, prev_y, x, y, 0xFFAA00);
         prev_y = y;
     }
+    gfx.present();
+    con.set_cursor(m.rows - 3, 0);
     con << "demo: drew on 0x";
     con.write_hex(m.fb);
     con << " (" << m.width << "x" << m.height << ")\n";
@@ -1077,6 +1084,7 @@ void cmd_font(int, char**) {
     }
     gfx.draw_text(2, 13, "The quick brown fox jumps over the lazy dog 0123456789", 0x55FF55, 0x000000);
     gfx.draw_text(2, 15, "nova> exec HELLO.JAJ a1 b2", 0xFFFF55, 0x000000);
+    gfx.present();
     con.set_cursor(18, 0);
     con << "font: 96 ASCII glyphs rendered at 8x16\n";
 }
@@ -1534,13 +1542,13 @@ void banner() {
     con.set_color(Console::LightCyan);
     if (g_lang == LANG_ZH) {
         con << "  +--------------------------------------------------------------+\n"
-               "  |  NovaOS 0.5   一个自研的 32 位 x86 小操作系统                 |\n"
+               "  |  NovaOS 0.6   一个自研的 32 位 x86 小操作系统                 |\n"
                "  |  图形·软盘·光盘·声卡 · PS/2 · FAT12 · JAFS 自制文件系统       |\n"
                "  |  输入 help 查看命令，输入 lang en 切回英文                   |\n"
                "  +--------------------------------------------------------------+\n";
     } else {
         con << "  +--------------------------------------------------------------+\n"
-               "  |  NovaOS 0.5   a small x86 kernel with a C++ shell            |\n"
+               "  |  NovaOS 0.6   a small x86 kernel with a C++ shell            |\n"
                "  |  gfx / floppy / cd / sound - PS/2 - FAT12 - JAFS             |\n"
                "  |  type 'help' to list commands      build " NOVA_BUILD_STAMP "          |\n"
                "  +--------------------------------------------------------------+\n";

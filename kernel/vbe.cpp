@@ -24,10 +24,27 @@ constexpr uint16_t kIdxXOffset = 0x8;
 constexpr uint16_t kIdxYOffset = 0x9;
 
 constexpr uint16_t kEnableDisabled = 0x00;   /* plain VGA text mode */
+
+/* The BIOS stub in vbe.S runs int 10h from protected mode.  Going back to
+ * text mode through it is the only reliable path on QEMU: hand-programming
+ * the CRTC after a Bochs-VBE mode leaves the legacy window dead, and 800x600
+ * is worse than 640x480. */
+extern "C" void vbe_bios_int10();  /* kernel/vbe.S - not linked yet */
+constexpr uint32_t kBiosRegs = 0x4600;
+
+[[maybe_unused]] void bios_int10(uint16_t ax, uint16_t bx, uint16_t cx) {
+    volatile uint32_t* r = reinterpret_cast<volatile uint32_t*>(kBiosRegs);
+    r[0] = ax;  r[1] = bx;  r[2] = cx;  r[3] = 0;
+    r[4] = 0;   r[5] = 0;
+    *(reinterpret_cast<volatile uint16_t*>(kBiosRegs + 0x18)) = 0;  /* es */
+    *(reinterpret_cast<volatile uint16_t*>(kBiosRegs + 0x1A)) = 0;  /* ds */
+    vbe_bios_int10();
+}
 constexpr uint16_t kEnableLfb = 0x41;        /* enabled | linear framebuffer */
 
-/* Our own mode id for "640x480x32 through dispi". */
+/* Our own mode ids: 0x0F01 was 640x480x32, 0x0F02 is the new 800x600x32. */
 constexpr uint16_t kModeDispi640x480x32 = 0x0F01;
+constexpr uint16_t kModeDispi800x600x32 = 0x0F02;
 
 VbeInfo g_info = {};
 uint32_t g_lfb = 0;          /* PCI BAR0 of the VGA device */
@@ -102,15 +119,15 @@ bool vbe_init() {
     for (int i = 0; v[i]; ++i) g_info.vendor[i] = v[i];
     const char* pr = "dispi VBE (PCI)";
     for (int i = 0; pr[i]; ++i) g_info.product[i] = pr[i];
-    g_info.mode_count = 1;
-    g_info.mode = kModeDispi640x480x32;
+    g_info.mode_count = 2;
+    g_info.mode = kModeDispi800x600x32;
 
     VbeModeInfo& mi = g_info.mode_info;
     mi.attributes = 0x0081;
-    mi.width = 640;
-    mi.height = 480;
+    mi.width = 800;
+    mi.height = 600;
     mi.bpp = 32;
-    mi.pitch = 640 * 4;
+    mi.pitch = 800 * 4;
     mi.red_mask = 8;
     mi.red_pos = 16;
     mi.green_mask = 8;
@@ -137,6 +154,23 @@ void attr(uint8_t i, uint8_t v) { (void)hw::inb(0x3DA); hw::outb(0x3C0, i); hw::
 /* The VBE mode switch also leaves the character generator (plane 2) in
  * whatever the graphics mode last put there, which renders every cell as a
  * stripe.  Re-upload the 8x16 ASCII font. */
+/* Standard 16-colour DAC ramp.  Leaving the DAC to whatever VBE/BIOS last
+ * loaded is what turned a "restored" text screen into a blue-striped mess. */
+void vga_dac_standard() {
+    static const uint8_t kDac[16][3] = {
+        {0x00, 0x00, 0x00}, {0x00, 0x00, 0x2A}, {0x00, 0x2A, 0x00}, {0x00, 0x2A, 0x2A},
+        {0x2A, 0x00, 0x00}, {0x2A, 0x00, 0x2A}, {0x2A, 0x15, 0x00}, {0x2A, 0x2A, 0x2A},
+        {0x15, 0x15, 0x15}, {0x15, 0x15, 0x3F}, {0x15, 0x3F, 0x15}, {0x15, 0x3F, 0x3F},
+        {0x3F, 0x15, 0x15}, {0x3F, 0x15, 0x3F}, {0x3F, 0x3F, 0x15}, {0x3F, 0x3F, 0x3F},
+    };
+    hw::outb(0x3C8, 0x00);
+    for (uint8_t i = 0; i < 16; ++i) {
+        hw::outb(0x3C9, kDac[i][0]);
+        hw::outb(0x3C9, kDac[i][1]);
+        hw::outb(0x3C9, kDac[i][2]);
+    }
+}
+
 void vga_font_reload() {
     seq(0x00, 0x01);            /* reset */
     seq(0x04, 0x06);            /* extended memory, font writes need plane 2 */
@@ -189,7 +223,8 @@ void vga_text_mode() {
      * half-bright, which made the restored console look washed out) */
     static const uint8_t kPal[16] = {0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x14, 0x07,
                                      0x38, 0x39, 0x3A, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F};
-    for (uint8_t i = 0; i < 16; ++i) attr(i, kPal[i]);
+    for (uint8_t i = 0; i < 16; ++i) attr(i, i);
+    vga_dac_standard();
     attr(0x10, 0x0C);
     attr(0x11, 0x00);
     attr(0x12, 0x0F);
@@ -206,17 +241,20 @@ bool vbe_set_mode(uint16_t mode) {
 
     if (mode == 0x03) {                      /* back to VGA text */
         dispi_write(kIdxEnable, kEnableDisabled);
-        vga_text_mode();
+        vga_text_mode();                     /* CRTC + font + palette restore */
         return true;
     }
-    if (mode != kModeDispi640x480x32) return false;
+    uint16_t w = 0, h = 0;
+    if (mode == kModeDispi640x480x32) { w = 640; h = 480; }
+    else if (mode == kModeDispi800x600x32) { w = 800; h = 600; }
+    else return false;
 
     dispi_write(kIdxEnable, kEnableDisabled);
-    dispi_write(kIdxXres, 640);
-    dispi_write(kIdxYres, 480);
+    dispi_write(kIdxXres, w);
+    dispi_write(kIdxYres, h);
     dispi_write(kIdxBpp, 32);
-    dispi_write(kIdxVirtWidth, 640);
-    dispi_write(kIdxVirtHeight, 480);
+    dispi_write(kIdxVirtWidth, w);
+    dispi_write(kIdxVirtHeight, h);
     dispi_write(kIdxXOffset, 0);
     dispi_write(kIdxYOffset, 0);
     dispi_write(kIdxBank, 0);

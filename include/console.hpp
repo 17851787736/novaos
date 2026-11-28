@@ -63,6 +63,8 @@ private:
     unsigned rows_ = HEIGHT;
     uint8_t color_ = LightGray;
     bool gfx_ = false;
+    bool dirty_ = false;
+    void flush();
     OverlayErase overlay_erase_ = nullptr;
 
     void newline();

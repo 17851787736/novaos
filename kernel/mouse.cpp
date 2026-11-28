@@ -209,6 +209,7 @@ void Mouse::draw() {
         if (ptr_valid_ && x == ptr_x_ && y == ptr_y_) return;
         restore();
         if (!gfx.save(x, y, kPtrW, kPtrH, saved_pixels_)) return;
+        (void)0;
         for (int row = 0; row < 12; ++row)
             for (int col = 0; col < 8; ++col) {
                 uint8_t kind = kArrow[row][col];
@@ -219,6 +220,7 @@ void Mouse::draw() {
         ptr_x_ = x;
         ptr_y_ = y;
         ptr_valid_ = true;
+        gfx.present();
         return;
     }
 

@@ -16,7 +16,7 @@ _start:
     movw %ax, %fs
     movw %ax, %gs
     movw %ax, %ss
-    movl $0x200000, %esp /* 2 MiB: above .bss (grows to ~0xA4000) */
+    movl $0x00800000, %esp /* 8 MiB: above .bss and the 0x400000 back buffer */
 
     /* clear .bss (the raw loader image does not cover it) */
     movl $__bss_start, %edi
