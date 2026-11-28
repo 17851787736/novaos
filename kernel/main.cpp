@@ -198,6 +198,9 @@ int wait_key() {
 
 /* Reads a line with echo. Returns false when the user pressed Ctrl-C. */
 bool read_line(char* out) {
+    static int run_ch_ = 0;          /* flood guard across prompts */
+    static unsigned run_n_ = 0;
+    static bool run_wiped_ = false;
     unsigned len = 0;
     unsigned browsing = 0;
     out[0] = 0;
@@ -265,9 +268,33 @@ bool read_line(char* out) {
             browsing = 0;
             continue;
         }
-        if (k < 0x100 && len + 1 < kLineMax && k >= 32 && k < 127) {
-            out[len++] = (char)k;
-            con << (char)k;
+        if (k < 0x100 && k >= 32 && k < 127) {
+            /* A VM can start spamming one character on its own (stuck key state
+             * that never sends a release).  After the 5th identical character in
+             * a row we treat the rest as noise: wipe the 5 we already echoed and
+             * swallow anything more of the same until a different key arrives. */
+            if (k == run_ch_) {
+                ++run_n_;
+                if (run_n_ >= 6) {
+                    if (!run_wiped_) {
+                        run_wiped_ = true;
+                        for (unsigned i = 0; i < 5 && len; ++i) {
+                            --len;
+                            con << '\b';
+                        }
+                    }
+                    out[len] = 0;
+                    continue;
+                }
+            } else {
+                run_ch_ = k;
+                run_n_ = 1;
+                run_wiped_ = false;
+            }
+            if (len + 1 < kLineMax) {
+                out[len++] = (char)k;
+                con << (char)k;
+            }
             browsing = 0;
             continue;
         }
