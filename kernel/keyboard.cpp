@@ -276,9 +276,14 @@ int Keyboard::get() {
     }
     /* serial console doubles as an input device, which also makes it testable */
     if (hw::inb(0x3F8 + 5) & 0x01) {
-        char c = (char)hw::inb(0x3F8);
-        if (c == '\r') c = '\n';
-        return (int)(unsigned char)c;
+        unsigned char c = hw::inb(0x3F8);
+        /* A UART with no terminal behind it hands out 0xFF/0x00 forever.
+         * Those are not typed text, and the UTF-8 decoder would turn them
+         * into a screenful of '?'. */
+        if (c == 0x00 || c == 0xFF) return KeyNone;
+        char ch = (char)c;
+        if (ch == '\r') ch = '\n';
+        return (int)(unsigned char)ch;
     }
     return KeyNone;
 }

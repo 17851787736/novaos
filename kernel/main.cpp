@@ -249,6 +249,11 @@ bool read_line(char* out) {
             /* UTF-8 input (serial console or a pasted string): echo only once
              * the whole sequence is in, so the CJK glyph pops out atomically */
             unsigned char b = (unsigned char)k;
+            /* A continuation byte with no lead byte (or a lead byte in the
+             * middle of another sequence) is junk, not text: drop it instead
+             * of letting it become a '?'. */
+            if (utf_have && (b & 0xC0) != 0x80) { utf_have = 0; }
+            if (!utf_have && (b & 0xC0) == 0x80) continue;
             out[len++] = (char)b;
             out[len] = 0;
             if (!utf_have) {
