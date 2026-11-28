@@ -68,6 +68,7 @@
 | --- | --- |
 | `help` 一次放不完 | 改成 **每页 8 条**，页尾提示「按回车继续下一页，按 q 退出」，中文界面下提示也同步汉化 |
 | 自制文件系统 | **JAFS**（NovaOS Archive File System）：512 B 块、96 B inode、每文件 12 个直接块（6 KiB）、块位图、UTF-8 文件名、目录项就是 inode 号；**可读可写**，支持 `jls/jstat/jcat/jwrite/jmkdir/jrm` |
+| 更多驱动 | 磁盘不再绑死 IDE：**ATA（四个槽位全探测）+ AHCI/SATA（PCI 010601，PRDT DMA）+ virtio-blk（legacy virtqueue）**，谁应答就用谁；FAT12 与 JAFS 统一走 `blk_read/blk_write`。新增 `disk`（后端/自检/可写性）与 `pci`（设备清单）命令；键鼠新增幽灵字节过滤与卡键限流 |
 | 中文汉化 | 控制台支持 UTF-8 解码，图形模式用 **16×16 点阵中文字库**（从 Noto Sans CJK 烤出来的子集，220 字形、约 13 KiB）绘制，`lang zh` 一键切换（自动切 640×480×32 图形模式），`lang en` 切回英文 |
 
 中文界面效果（命令名英文、描述中文，每页 8 条）：
@@ -346,11 +347,14 @@ shell 等待按键的循环里还有 `mouse.poll()` 轮询兜底，防止某些�
 ```
  pci 0:0 8086:1237 cl=60000        <- 主板芯片组（i440fx）
  pci 2:0 1234:1111 cl=30000        <- 显卡；1234:1111 才是 Bochs/QEMU 标准 VGA
- ata: ok (primary master)          <- 磁盘挂在哪
+ disk: ide (primary master) ok      <- 磁盘挂在哪；也可能是 ahci / virtio-blk
  vbe: available mode 0xf01         <- 图形模式
 ```
 
-- `ata: not probed` / `no ATA drive at 1f0/170`：磁盘不在 IDE 口上。
+- `disk: NONE - no usable disk: no IDE, no AHCI, no virtio-blk`：三种后端都没应答，
+  说明磁盘挂成了 USB/SCSI/NVMe，SeaBIOS 能启动它但内核摸不到（换 IDE/AHCI/virtio 即可）。
+- `disk: ide (secondary master) ok` / `ahci` / `virtio-blk`：当前用的是哪一个后端。
+  老版本只认第一通道主盘，磁盘挂在第二通道时会出现 `reset error`。
   驱动会依次试 `主/从 × 第一/第二` 四个槽位，四个都没有就说明磁盘被挂成了
   SCSI / USB / virtio，SeaBIOS 能启动它，但内核的 ATA 端口读写碰不到它。
   UTM 里把驱动器接口改回 **IDE** 即可。
@@ -359,6 +363,20 @@ shell 等待按键的循环里还有 `mouse.poll()` 轮询兜底，防止某些�
   所以 UTM 的显示卡要选 **VGA**，不要 Cirrus / virtio-gpu。
 - `fat12 / jafs: not mounted`：先看 `ata:` 那行的槽位对不对。
 - `pci` 只列出前 12 个功能，够判断磁盘/显卡在哪一类设备上了。
+
+## 9.05 三种磁盘后端
+
+| 后端 | 探测方式 | 访问方式 |
+| --- | --- | --- |
+| `ide` | 端口 `0x1F0/0x170`，按 主/从 × 第一/第二 四个槽位轮流 IDENTIFY | PIO，LBA28，`in/out` 一次一个 16 位字 |
+| `ahci` | PCI class `010601`，取 BAR5 的 MMIO，遍历 PI 里所有端口，找 `PxSIG=0x101` 且 `PxSSTS.DET=3` 的那个 | 命令表 + H2D FIS + PRDT，READ/WRITE DMA EXT（0x25/0x35），一块 64 KiB 反弹缓冲 |
+| `virtio-blk` | PCI `1AF4:1001`，BAR0 是 I/O 空间 | legacy virtqueue：3 个描述符（请求头 16 B / 数据 / 状态字节），轮询 used ring |
+
+三者都实现成 `SectorDevice`，`blk_read/blk_write` 按顺序试：IDE → AHCI → virtio。
+FAT12、JAFS 全部走这一层，所以镜像塞在哪个控制器上都能挂上。
+新增命令 `disk`（后端、槽位、扇区 0 自检、可写性）和 `pci`（设备清单）。
+
+![disk](docs/screenshot-disk.png)
 
 ## 9.1 v0.3 踩的新坑
 

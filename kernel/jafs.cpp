@@ -1,5 +1,5 @@
 #include "jafs.hpp"
-#include "ata.hpp"
+#include "blockdev.hpp"
 #include "kstd.hpp"
 
 namespace nova {
@@ -33,16 +33,16 @@ bool Jafs::fail(const char* msg) {
 
 bool Jafs::read_block(uint32_t block, void* dst) {
     if (block >= total_blocks_) return fail("block out of range");
-    if (!ata.read(lba_ + block, 1, (uint16_t*)dst)) {
-        return fail(ata.last_error());
+    if (!blk_read(lba_ + block, 1, (void*)dst)) {
+        return fail(blk_error());
     }
     return true;
 }
 
 bool Jafs::write_block(uint32_t block, const void* src) {
     if (block >= total_blocks_) return fail("block out of range");
-    if (!ata.write(lba_ + block, 1, (const uint16_t*)src)) {
-        return fail(ata.last_error());
+    if (!blk_write(lba_ + block, 1, (const void*)src)) {
+        return fail(blk_error());
     }
     return true;
 }
@@ -55,7 +55,7 @@ bool Jafs::mount(uint32_t lba, uint32_t sectors) {
 
     /* peek at the superblock without knowing total_blocks yet */
     uint8_t raw[512];
-    if (!ata.read(lba, 1, (uint16_t*)raw)) return fail(ata.last_error());
+    if (!blk_read(lba, 1, (void*)raw)) return fail(blk_error());
     if (raw[0] != 'J' || raw[1] != 'A' || raw[2] != 'F' || raw[3] != 'S')
         return fail("no JAFS magic at the start of the partition");
 
@@ -71,8 +71,8 @@ bool Jafs::mount(uint32_t lba, uint32_t sectors) {
     for (int i = 0; i < 32; ++i) label_[i] = (char)raw[kSuperLabelOff + i];
     label_[31] = 0;
 
-    if (!ata.read(lba + inode_table, 18, (uint16_t*)inodes_)) return fail(ata.last_error());
-    if (!ata.read(lba + bitmap_block_, 1, (uint16_t*)bitmap_)) return fail(ata.last_error());
+    if (!blk_read(lba + inode_table, 18, (void*)inodes_)) return fail(blk_error());
+    if (!blk_read(lba + bitmap_block_, 1, (void*)bitmap_)) return fail(blk_error());
 
     mounted_ = true;
     return true;

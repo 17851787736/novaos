@@ -10,6 +10,7 @@
 #include "ata.hpp"
 #include "fat12.hpp"
 #include "pci.hpp"
+#include "blockdev.hpp"
 #include "jaj.hpp"
 #include "mouse.hpp"
 #include "vbe.hpp"
@@ -58,6 +59,8 @@ void cmd_uptime(int, char**);
 void cmd_mem(int, char**);
 void cmd_cpu(int, char**);
 void cmd_dev(int, char**);
+void cmd_disk(int, char**);
+void cmd_pci(int, char**);
 void cmd_date(int, char**);
 void cmd_color(int argc, char** argv);
 void cmd_history(int, char**);
@@ -108,6 +111,8 @@ const Command kCommands[] = {
     {"mem", "mem", "kernel layout and heap usage", "内核内存布局与堆的使用", cmd_mem},
     {"cpu", "cpu", "CPUID vendor and brand string", "CPUID 厂商与型号", cmd_cpu},
     {"dev", "dev", "devices this kernel drives", "本内核驱动的设备清单", cmd_dev},
+    {"disk", "disk", "block device backend and probe result", "块设备后端与探测结果", cmd_disk},
+    {"pci", "pci", "print the PCI inventory", "打印 PCI 设备清单", cmd_pci},
     {"date", "date", "read the CMOS real-time clock", "读取 CMOS 实时时钟", cmd_date},
     {"color", "color <0-15>", "set the text color", "设置文字颜色", cmd_color},
     {"history", "history", "show the command history", "查看历史命令", cmd_history},
@@ -411,6 +416,33 @@ void cmd_cpu(int, char**) {
     con << "\n";
 }
 
+void cmd_disk(int, char**) {
+    if (!blk_init()) {
+        con.set_color(Console::Yellow);
+        con << "no block device: " << blk_error() << "\n";
+        con.set_color(Console::LightGray);
+        return;
+    }
+    con << "backend : " << blk_kind() << "\n";
+    con << "where   : " << blk_name() << "\n";
+    /* Self-test: read sector 0 and look for the boot signature. */
+    uint8_t sec[512] = {};
+    if (blk_read(0, 1, sec)) {
+        con << "probe   : sector 0 read ok, signature ";
+        con.write_hex((uint32_t)(sec[510] | (sec[511] << 8)));
+        con << "\n";
+    } else {
+        con.set_color(Console::Yellow);
+        con << "probe   : sector 0 read FAILED (" << blk_error() << ")\n";
+        con.set_color(Console::LightGray);
+    }
+    con << "write   : " << (blk_writable() ? "enabled" : "disabled") << "\n";
+}
+
+void cmd_pci(int, char**) {
+    pci_dump(con, 24);
+}
+
 void cmd_dev(int, char**) {
     con << "vga-text   0xB8000  80x25 color text, CRTC cursor\n";
     con << "ps2-kbd    0x60/64  scan code set 1 -> ASCII, IRQ1\n";
@@ -419,7 +451,9 @@ void cmd_dev(int, char**) {
     con << "serial     0x3F8    COM1 115200 8N1, console mirror + input\n";
     con << "cmos-rtc   0x70/71  wall clock (see 'date')\n";
     con << "speaker    0x61+PIT channel 2 (see 'beep')\n";
-    con << "ata-ide    0x1F0    PIO LBA28 reader/writer (see 'fs', 'sect')\n";
+    con << "ata-ide    0x1F0/0x170 PIO LBA28, probes master+slave on both buses\n";
+    con << "ahci-sata  PCI 010601      DMA reads through PRDT (see 'disk')\n";
+    con << "virtio-blk PCI 1AF4:1001   legacy virtqueue (see 'disk')\n";
     con << "fat12      part@LBA 2048  read-only fs, 8.3 names (see 'ls')\n";
     con << "ps2-aux    0x60/64  PS/2 mouse on IRQ12 (see 'mouse')\n";
 }
@@ -1387,10 +1421,14 @@ extern "C" void kmain() {
 
     con.set_color(Console::DarkGray);
     pci_dump(con);
-    ata.init();
-    con << " ata: " << ata.last_error();
-    if (ata.last_error()[0] == 'o' && ata.last_error()[1] == 'k') con << " (" << ata.where() << ")";
-    con << "\n";
+    con << " disk: ";
+    if (blk_init()) {
+        con << blk_kind() << " (" << blk_name() << ") ok\n";
+    } else {
+        con.set_color(Console::Yellow);
+        con << "NONE - " << blk_error() << "\n";
+        con.set_color(Console::DarkGray);
+    }
     if (fs.mount()) {
         con << " fat12: mounted at LBA " << fs.part_lba() << ", "
             << fs.cluster_count() << " clusters\n";

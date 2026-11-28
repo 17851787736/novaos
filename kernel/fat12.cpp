@@ -1,5 +1,6 @@
 #include "fat12.hpp"
 #include "ata.hpp"
+#include "blockdev.hpp"
 #include "floppy.hpp"
 #include "cdrom.hpp"
 #include "kstd.hpp"
@@ -69,8 +70,13 @@ uint16_t Fat12::next_cluster(uint16_t cluster) const {
 bool Fat12::mount(const SectorDevice* dev, bool use_mbr) {
     mounted_ = false;
     kstd::copy(error_, "not mounted", sizeof(error_));
-    dev_ = dev ? dev : &ataSectors;
-    if (dev_ == &ataSectors) {
+    dev_ = dev ? dev : &blkSectors;
+    if (dev_ == &blkSectors) {
+        if (!blk_init()) {
+            kstd::copy(error_, blk_error(), sizeof(error_));
+            return false;
+        }
+    } else if (dev_ == &ataSectors) {
         if (!ata.init()) {
             kstd::copy(error_, ata.last_error(), sizeof(error_));
             return false;
