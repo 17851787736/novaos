@@ -19,23 +19,40 @@ enum Key : int {
     KeyCtrlL   = 0x10B,
     KeyCtrlR   = 0x10C,
     KeyAlt     = 0x10D,
+    KeyInsert  = 0x10E,
+};
+
+/* Diagnostics snapshot, printed by the `kbd` command. */
+struct KbdInfo {
+    uint8_t status;        /* last read of port 0x64 */
+    uint8_t last_code;     /* last scancode seen */
+    uint32_t events;       /* scancodes processed */
+    uint32_t dropped;      /* bytes lost because the buffer was full */
+    bool ready;            /* 0xF4 (enable scanning) was acknowledged */
+    bool scan_enabled;
+    bool translation;      /* 8042 is translating set 2 -> set 1 */
 };
 
 class Keyboard {
 public:
-    void init();
+    bool init();          /* true if the controller answered our setup */
     void on_irq();        /* called from the IRQ1 handler */
     int get();            /* next key or KeyNone; does not block */
     bool shift() const { return shift_; }
     bool ctrl() const { return ctrl_; }
+    bool numlock() const { return num_; }
+    const KbdInfo& info() const { return info_; }
+    void set_leds();
 
 private:
     static const unsigned kBufferSize = 256;
     int buffer_[kBufferSize] = {};
     unsigned head_ = 0, tail_ = 0;
 
-    bool shift_ = false, ctrl_ = false, alt_ = false, caps_ = false;
+    bool shift_ = false, ctrl_ = false, alt_ = false, caps_ = false, num_ = false;
     bool extended_ = false;
+    bool pending_prefix_ = false;
+    KbdInfo info_ = {};
 
     void push(int code);
     void handle_scancode(uint8_t code);

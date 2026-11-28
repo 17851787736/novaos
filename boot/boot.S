@@ -126,6 +126,8 @@ gdt_desc:
     .word gdt_end - gdt - 1
     .long gdt
 
-/* the boot signature has to sit at offset 510 */
-.section .bootsig,"a"
+/* offset 446..509: MBR partition table (patched by the build script),
+   then the 0x55AA signature at offset 510. */
+.section .part,"a"
+.fill 64, 1, 0
 .word 0xAA55

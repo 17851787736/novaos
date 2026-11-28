@@ -4,8 +4,8 @@ SECTIONS
 {
   . = 0x7c00;
   .text : { *(.text) *(.rodata*) *(.data*) *(COMMON) }
-  . = 0x7dfe;
-  .sig  : { *(.bootsig) }
+  . = 0x7c00 + 446;
+  .part : { *(.part) }
   /DISCARD/ : { *(.bss) *(.comment*) *(.note*) *(.eh_frame*) }
 }
-ASSERT(. <= 0x7e00, "boot sector overflows 512 bytes")
+ASSERT(SIZEOF(.text) <= 446, "boot code must leave room for the partition table")

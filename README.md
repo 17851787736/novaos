@@ -1,96 +1,125 @@
 # NovaOS
 
-一个从零自研的 32 位 x86 小型操作系统：**自己的引导扇区 + C++ 内核 + 交互式 C++ Shell**，
-不需要 GRUB、不需要 nasm、不需要 libc，一条命令就能编译出可直接引导的 `novaos.img`，
-在 iOS/iPadOS 的 **UTM（QEMU）** 里启动。
+一个从零自研的 32 位 x86 小型操作系统：**自己的引导扇区 + C++ 内核 + 交互式 C++ Shell，
+外加 FAT12 文件系统和自己定义的二进制程序格式**。不需要 GRUB、不需要 nasm、不需要 libc，
+一条命令编译出可直接引导的 `novaos.img`，在 iOS/iPadOS 的 **UTM（QEMU）** 里启动。
 
-![boot](docs/screenshot-boot.png)
+当前版本 **0.2**。
 
-![shell](docs/screenshot-shell.png)
+![files](docs/screenshot-files.png)
+
+能 `ls`、`cat`、`stat` 磁盘上的真文件，能 `exec` 自己编译的 `.jaj` 程序：
+
+![jaj](docs/screenshot-jaj.png)
+
+还有一个真的会动的 PS/2 鼠标指针（文本模式下用反显块表示，坐标是像素级的，留给以后的图形模式）：
+
+![mouse](docs/screenshot-mouse.png)
 
 ---
 
-## 1. 它现在能做什么
+## 1. v0.2 相对 v0.1 做了什么
 
-- 自己写的 MBR 引导扇区：A20、BIOS EDD 读盘、进入保护模式、跳转内核
-- 32 位 freestanding C++ 内核（`-ffreestanding -fno-exceptions -fno-rtti`）
-- GDT/IDT、PIC 重映射、PIT 100 Hz 系统节拍、IRQ0/IRQ1
-- 30+ 个异常入口保护，出错打印寄存器现场并停机（`fault` 命令可现场触发除零）
-- VGA 80×25 彩色字符终端（含滚动、光标、颜色），同时镜像到 COM1 串口
-- PS/2 键盘驱动（扫描码集 1、Shift/Caps/Ctrl、方向键、扩展键）
-- C++ 运行时支持：`.init_array` 静态构造、`operator new/delete`（bump 分配器）
-- Shell：命令表、带引号分词、命令行编辑、上下键历史、Ctrl-C / Ctrl-L
+| 需求 | 实现情况 |
+| --- | --- |
+| PS/2 键鼠驱动加固 | 8042 配置字节读写、`0xAE` 使能键盘口、`0xF4` 使能扫描（带 ACK 重试）、`0xE0/0xE1` 前缀、小键盘映射、`kbd` 诊断命令 |
+| 鼠标驱动 | IRQ12 + 从片 PIC 放开、3 字节包协议、溢出丢弃、1.5× 加速、640×400 虚拟像素 → 80×25 文本格叠加显示 |
+| 图形基础 | 鼠标坐标/事件/绘制后端已分层（`MouseState` 是像素坐标，绘制函数独立），模式 13h 留到 0.3 |
+| FAT12 驱动 | 从 MBR 分区表找到分区 → 读 BPB → 2 份 FAT → 根目录 → 簇链，`ls`/`cat`/`stat`/`fs` |
+| ATA PIO 重构 | 通用扇区接口 `ata.read` / `ata.write`（LBA28），超时 / BUSY / ERR / DF 全部回传错误字符串，绝不 panic |
+| 构建脚本 | 自动写入带分区表的 MBR、生成 FAT12 分区、把 `rootfs/` 里的文件（以及 `user/*.c` 编译出的 `.jaj`）打进镜像、顺手转 QCOW2 |
+| 键盘扩展键乱码 | 小键盘按 NumLock 状态映射成数字或导航键；扫描码表越界保护 |
+| RTC 日期 | 补星期（Sakamoto 算法）、12 小时制、BCD 与非法值兜底 |
+| 控制台长行花屏 | 所有写入路径统一钳制 `row/col`，光标寄存器永不越界 |
+| 加载二进制程序 | 自研 `.jaj` 格式（8 字节头 + 平铺代码 + 函数指针 API），以及 `.jsh` 文本脚本（逐行交给 shell） |
 
 ## 2. 目录结构
 
 ```
 novaos/
-├── boot/boot.S          512 字节引导扇区（唯一必须放磁盘 LBA 0 的东西）
-├── boot/boot.ld         把引导扇区固定链接到 0x7c00，签名固定在偏移 510
-├── kernel/entry.S       32 位内核入口：清 .bss、跑静态构造、调用 kmain
-├── kernel/irq.S         48 个中断桩（异常 + IRQ），统一压一个中断帧
-├── kernel/idt.cpp       IDT、PIC、PIT、异常分发
-├── kernel/console.cpp   VGA 文本终端 + 串口
-├── kernel/keyboard.cpp  PS/2 键盘（扫描码 → ASCII/功能键），串口输入兜底
-├── kernel/main.cpp      内存布局、命令表、行编辑、各条命令实现
-├── include/*.hpp        hw（端口 I/O）、console、keyboard、idt、kstd
-├── kernel/kernel.ld     内核链接到物理 0x10000，导出 __bss/__init_array 边界
-├── tools/build.py       一键构建（汇编 → 编译 → 链接 → objcopy → 拼镜像）
-├── novaos.img           已构建好的可引导镜像（8 MiB 原始磁盘，raw）
-├── novaos.qcow2         同一镜像的 QCOW2 版本（384 KiB，UTM 里优先用这个）
-└── docs/                运行截图
+├── boot/boot.S            512 字节引导扇区 = MBR，偏移 446 是分区表（构建时写入）
+├── boot/boot.ld           链接到 0x7c00，ASSERT 代码段 ≤ 446 字节，签名固定在 510
+├── kernel/entry.S         32 位入口：清 .bss → 跑 .init_array → kmain
+├── kernel/irq.S           48 个中断桩，统一中断帧
+├── kernel/idt.cpp         IDT / PIC 重映射（IRQ2 级联、IRQ12 放开）/ PIT / 异常分发
+├── kernel/console.cpp     VGA 文本 + 串口镜像，游标钳制，鼠标叠加层回调
+├── kernel/keyboard.cpp    PS/2 键盘：8042 初始化、扫描码表、小键盘、诊断计数
+├── kernel/mouse.cpp       PS/2 鼠标：握手、IRQ12、轮询兜底、文本模式绘制
+├── kernel/ata.cpp         ATA PIO，LBA28，读写扇区 + 错误上报
+├── kernel/fat12.cpp       FAT12 只读：mount / list / stat / read_file
+├── kernel/jaj.cpp         .jaj 加载器 + 给用户程序的 API 表
+├── kernel/main.cpp        命令表、行编辑、全部 shell 命令
+├── kernel/kernel.ld       内核链接到 0x10000
+├── include/*.hpp          各模块头文件；include/jaj.h 是给用户程序用的 ABI
+├── user/hello.c           示例程序 → 构建成 HELLO.JAJ
+├── user/count.c           示例程序：sleep + 轮询按键 → COUNT.JAJ
+├── rootfs/                会被打进 FAT12 分区的文件（README.TXT / WELCOME.MSG / DEMO.JSH）
+├── tools/build.py         一键构建：汇编 → 编译内核 → 编译 .jaj → 造 FAT12 → 拼镜像 → QCOW2
+├── tools/run-qemu.sh      本地 QEMU 启动脚本
+└── docs/                  截图
 ```
 
-## 3. 编译
+## 3. 磁盘布局
 
-只需要 `gcc / g++ / ld / objcopy`（任何 Linux 或装了 binutils 的 macOS 均可）：
+```
+LBA 0            引导扇区（我们的 MBR；分区表在偏移 446，类型 0x01 = FAT12）
+LBA 1  .. 200    内核（引导扇区用 BIOS EDD 读 200 个扇区到 0x10000）
+LBA 201 .. 2047  空
+LBA 2048 .. 6143 FAT12 分区（2 MiB）：1 个保留扇区 + 2 份 FAT（各 12 扇区）+ 224 项根目录 + 数据区
+LBA 6144 ..      空（镜像总共 8 MiB）
+```
+
+关键点：**引导代码不再硬编码分区位置**，内核启动后读 MBR 分区表拿到起始 LBA，
+所以分区挪位置只要构建脚本同步改就行。
+
+FAT12 参数：512 B/扇区、1 扇区/簇、2 份 FAT、224 个根目录项、4057 个簇（≈1.98 MiB 数据区）。
+只支持根目录下的 8.3 文件名（`README.TXT`、`HELLO.JAJ`），不支持子目录和长文件名 —— 这是 0.2 的范围。
+
+## 4. 编译
+
+只需要 `gcc / g++ / ld / objcopy`：
 
 ```bash
-python3 tools/build.py          # 生成 novaos.img，并顺带转出 novaos.qcow2
-python3 tools/build.py --test   # 生成并用 QEMU 无头启动，串口回放
-python3 tools/build.py --no-qcow2   # 只要 raw 镜像
+python3 tools/build.py             # 生成 novaos.img + novaos.qcow2
+python3 tools/build.py --no-qcow2  # 只要 raw 镜像
+python3 tools/build.py --test      # 构建后无头启动，串口回放 ver/ls/cat
+QEMU_IMG=/path/to/qemu-img python3 tools/build.py
 ```
 
-`novaos.qcow2` 由 `qemu-img convert -f raw -O qcow2` 生成（机器上没有 `qemu-img` 时会自动跳过，
-也可以用 `QEMU_IMG=/path/to/qemu-img python3 tools/build.py` 指定路径）。
+想往镜像里加文件：把文件丢进 `rootfs/`，重新构建即可（8.3 名字，不能有子目录）：
 
-或者：
-
-```bash
-make          # 同 build.py
-make run      # 桌面 QEMU 直接开图形窗口跑
-make clean
+```
+rootfs/
+├── README.TXT
+├── WELCOME.MSG
+└── DEMO.JSH         # 脚本：ver / echo / ls / cat
 ```
 
-产物固定只有 512 B 引导扇区 + 约 10 KiB 内核，被放进 8 MiB 的原始镜像里（其余是空白扇区，
-方便 BIOS/UTM 识别成 IDE 硬盘）。
+想加自己的程序：在 `user/` 下写 `xxx.c`，实现 `int _start(JajApi* api)`，构建后会变成 `XXX.JAJ`。
 
-## 4. 在 iOS / iPadOS 上启动（UTM）
+## 5. 在 iOS / iPadOS 上启动（UTM）
 
-> 前提说明：iOS **不允许** App 直接虚拟化别人的操作系统，所以"在 iOS 上跑自研 OS"的正确形态是
-> **UTM（基于 QEMU 的模拟器）里跑**。UTM SE（App Store 免费）和侧载的完整版 UTM 都能引导本镜像；
-> 完整版带 JIT，速度明显更快。
+> iOS 不允许 App 直接虚拟化别人的系统，正确形态是 **UTM（基于 QEMU）里跑**。
 
-1. 安装 UTM（App Store 搜 `UTM SE`，或用 AltStore 侧载完整版 UTM）。
-2. **新建虚拟机 → 模拟（Emulate）→ 架构选 `x86_64`**（QEMU 的 x86_64 机器同样能引导 32 位内核代码）。
-3. 内存给 **128–256 MB** 就够（32 位无分页内核用不满）。
-4. 驱动器：**新建 → 接口 IDE → 类型「磁盘映像」→ 从文件导入 `novaos.qcow2`**
-   （QCOW2 是 UTM 原生推荐的格式：只有 384 KiB，支持快照和稀疏增长；用 raw 的 `novaos.img` 也能启动）。
-5. 启动顺序：把这块硬盘放到第一位，删掉/禁用 CD-ROM。
-6. 系统设置里**不要开 UEFI**（选 Legacy BIOS / SeaBIOS），否则我们的 MBR 不会被引导。
-7. 启动虚拟机，看到 `NovaOS loader 0.1` → `Loading kernel at 0x10000...` → `nova>` 提示符。
+1. 安装 UTM（App Store 的 UTM SE，或侧载带 JIT 的完整版）。
+2. **新建 → 模拟（Emulate）→ 架构 x86_64**（x86_64 机器完全兼容 32 位 guest 代码）。
+3. 内存 128–256 MB；驱动器：**IDE 接口 → 磁盘映像 → 导入 `novaos.qcow2`**。
+4. 启动顺序把硬盘放第一，删掉 CD-ROM；**不要开 UEFI**（必须 Legacy BIOS / SeaBIOS）。
+5. **输入设备选 PS/2 键盘 + PS/2 鼠标，勾上「强制 PS/2」（Force PS/2）。**
 
-键盘：UTM 自带屏幕键盘即可输入；外接蓝牙键盘后方向键、`Ctrl-C`、`Ctrl-L` 都能用。
-如果模拟太慢，把 UTM 的「CPU 数量」设为 1、关掉调试日志即可。
+第 5 条是 v0.1 踩过的大坑：如果 UTM 把 USB 键盘以 USB HID 方式交给 guest，我们的 8042 控制器
+照样应答、`0xF4` 也能 ACK，但**永远收不到扫描码** —— 表现就是 `nova>` 后面打不出字。
+v0.2 加了 `kbd` 命令专门诊断：`events: 0 scancode(s)` 基本就是这个原因；
+鼠标不动时 `mouse` 命令会显示 `0 packet(s)`，同理。
 
-桌面端调试同理（QCOW2 / raw 二选一）：
+桌面端（QCOW2 或 raw 二选一）：
 
 ```bash
 qemu-system-i386 -m 64 -drive file=novaos.qcow2,format=qcow2,if=ide -boot order=c -serial stdio
 qemu-system-i386 -m 64 -drive file=novaos.img,format=raw,if=ide,index=0 -boot order=c -serial stdio
 ```
 
-## 5. Shell 命令
+## 6. Shell 命令
 
 | 命令 | 作用 |
 | --- | --- |
@@ -98,66 +127,143 @@ qemu-system-i386 -m 64 -drive file=novaos.img,format=raw,if=ide,index=0 -boot or
 | `clear` | 清屏（`Ctrl-L` 也行） |
 | `echo <text>` | 原样输出，支持双引号 |
 | `ver` | 版本、编译器、内核起止地址、构建时间 |
-| `uptime` | 节拍数与秒数（PIT 100 Hz 实测） |
-| `mem` | 内核/堆/栈/VGA 的内存布局 |
+| `uptime` | 节拍数与秒数（PIT 100 Hz） |
+| `mem` | 内核/堆/栈/VGA 内存布局 |
 | `cpu` | CPUID 厂商、品牌串、特性位 |
-| `dev` | 当前内核驱动的设备清单 |
-| `date` | 读 CMOS RTC（BCD/12 小时制都已处理） |
+| `dev` | 已驱动设备清单（含 ATA / FAT12 / PS2 aux） |
+| `date` | RTC 时间 + 星期（处理 BCD / 12 小时制 / 非法值） |
 | `color <0-15>` | 改文字颜色 |
 | `history` | 最近 8 条命令 |
-| `peek <addr>` | 十六进制 dump 64 字节（试试 `peek 0x10000` 看内核开头） |
-| `beep [ms]` | PC 喇叭发声（PIT 通道 2） |
-| `banner` | 重印开机横幅 |
-| `reboot` | 复位（8042 0xFE，失败则三重故障兜底） |
-| `poweroff` | ACPI 关机 |
-| `fault` | 故意除零，演示异常保护与寄存器现场 |
+| `peek <addr>` | dump 64 字节内存 |
+| `beep [ms]` | PC 喇叭 |
+| `banner` | 重印横幅 |
+| `ls` | **列出 FAT12 根目录：名字、大小、日期、时间** |
+| `cat <file>` | **打印文本文件（自动跳过 CR）** |
+| `stat <file>` | **大小、修改时间、首簇、属性** |
+| `fs` | **FAT 几何参数 + ATA 状态** |
+| `sect <lba> [n]` | **原始扇区十六进制 dump（越界打印 ATA 错误而不是崩）** |
+| `exec <file> [args]` | **运行 `.jaj` 程序或 `.jsh` 脚本** |
+| `sh <file.jsh>` | **运行命令脚本** |
+| `kbd` | **8042 状态、扫描码计数、扫描是否使能；没输入时提示「强制 PS/2」** |
+| `mouse` | **IRQ 次数、包数、像素坐标、按键状态、初始化结果** |
+| `reboot` / `poweroff` | 重启 / 关机 |
+| `fault` | 故意除零，演示异常现场 |
 
-## 6. 技术细节
+小技巧：命令名找不到且带扩展名时会直接按文件执行 —— `HELLO.JAJ` 等同 `exec HELLO.JAJ`，
+`README.TXT` 等同 `cat README.TXT`。
 
-**引导**：MBR 在 LBA 0，内核从 LBA 1 起连续存放。引导扇区先开 A20，探测 `int 13h AH=41h` 的 EDD 支持，
-用 `AH=42h` 的磁盘地址包逐扇区读 200 个扇区到 `0x10000`（每读一个扇区把 DAP 段值 +0x20，
-顺便避开 64 KiB 边界），然后 `lgdt` + `CR0.PE` + 远跳转到 `pm_start`。
-没有 CHS 回退，是为了把整个引导压进 512 字节（EDD 在 SeaBIOS、UTM、现代固件上都是标配）。
+## 7. `.jaj` 程序格式与 ABI
 
-**内存布局**：
+8 字节文件头，后面是平铺的机器码（链接地址 0x200008）：
 
 ```
-0x00000000 - 0x0009FFFF  低端内存（IVT/BDA/EBDA 由 BIOS 使用）
-0x00010000 - ~0x023400   内核：.text / .rodata / .data / .init_array / .bss（含 64 KiB 堆）
-0x00090000               内核栈顶，向下增长
-0x000B8000               VGA 文本显存（80×25 个 16 位单元）
+offset 0  char   magic[4]     = "JAJ1"
+offset 4  uint32 entry_rva    相对于 0x200000 的入口偏移（构建脚本从 _start 符号取）
+offset 8  ...    code...      链接参数 -Wl,-Ttext=0x200008
 ```
 
-**中断**：`irq.S` 为 0–47 号向量各生成一个桩，统一把 `vector/error` 规范化后进 `isr_common`，
-保存 8 个通用寄存器 + 4 个段寄存器，再交给 `irq_dispatch`。异常打印
-`#DE/#GP/#PF...` 名称、错误码、EIP、CS、EFLAGS 与四个通用寄存器后 `hlt`；IRQ0 累加节拍，IRQ1 读 `0x60` 扫描码。
+内核把它整块加载到 `0x200000`，校验 magic，然后调用 `0x200000 + entry_rva`，原型：
 
-**C++ 运行时的三个坑（都已处理）**：
-1. 没有 `libc`：`-ffreestanding`，自己实现 `strlen/strcmp/parse_u32` 等；
-2. 文件作用域对象（如 `Console con`）的构造函数在 `.init_array` 里，裸机不会自动调用 →
-   `entry.S` 手动遍历 `.init_array` 逐个 `call`，否则 `con` 的显存指针是 0，屏幕一片黑；
-3. `new/delete` 必须存在才能用类 → 实现全局 `operator new/delete`，从 64 KiB 的 `.bss` 池里 bump 分配。
+```c
+int _start(JajApi* api);
+```
 
-**为什么用 32 位而不是长模式**：i686 保护模式省掉分页/PAE、省掉 4 级页表，代码量小一个数量级，
-在 iOS 的 TCG 模拟下也快得多；QEMU 的 x86_64 机器完全兼容 32 位 guest 代码。
+`JajApi` 是一张函数指针表（`include/jaj.h` 与 `include/jaj.hpp` 必须保持一致）：
 
-## 7. 下一步可以怎么加
+```c
+typedef struct JajApi {
+    void     (*putc)(char c);
+    void     (*puts)(const char* text);
+    int      (*getkey)(void);      /* 非阻塞：没有按键返回 -1 */
+    void     (*clear)(void);
+    uint32_t (*ticks)(void);       /* 100 Hz 节拍 */
+    void     (*sleep_ms)(uint32_t ms);
+    int argc;
+    char** argv;                   /* argv[0] 是程序名 */
+} JajApi;
+```
 
-- **加命令**：在 `kernel/main.cpp` 的 `kCommands[]` 里加一行 `{"名字","用法","说明",函数}` 即可
-- **加异常/中断**：`irq.S` 里加桩 → `idt.cpp` 里填 IDT → `irq_dispatch` 里分发
-- **分页**：在 `entry.S` 之后建 4 级/2 级页表，把内核映射到高半区（`0xC0000000`）
-- **堆**：把 bump 分配器换成 free-list 或 slab
-- **文件系统**：先接 ATA PIO 读扇区，再做 FAT16/自定义 FS
-- **用户态**：TSS + `iret` 到 ring 3 + `int 0x80` 系统调用
-- **图形**：切 VGA 模式 13h 或 VBE，做像素画布和简单窗口
+示例（`user/hello.c`）：
 
-## 8. 已知限制
+```c
+#include "jaj.h"
+
+int _start(JajApi* api) {
+    api->puts("hello from a .jaj program\n");
+    api->sleep_ms(300);
+    return 0;
+}
+```
+
+目前是**内核态直接调用**（ring 0，没有用户态隔离），所以程序写坏内存照样会崩；
+等 0.3 加了 TSS + ring 3 + `int 0x80` 再把程序关进隔离区。
+
+`.jsh` 更简单：纯文本，一行一条命令，`#` 开头是注释，逐行交给 shell 执行（最多嵌套 4 层）：
+
+```
+# DEMO.JSH
+ver
+echo hello from a script
+ls
+```
+
+## 8. 技术细节
+
+**ATA PIO（`kernel/ata.cpp`）**：LBA28，`0x1F0` 端口组。每次读写先等 BSY 清零（带 2,000,000 次自旋上限），
+再检查 ERR/DF 并把错误寄存器拼成 `"read: DRQ timeout [04]"` 这样的字符串。
+写操作末尾发 `FLUSH CACHE (0xE7)`。所有失败都返回 `false` + `last_error()`，由命令打印，**不会 panic**。
+
+**FAT12（`kernel/fat12.cpp`）**：读 MBR 偏移 446 的分区表 → 读 BPB（校验 512 B/扇区）→
+把第一份 FAT 读进 8 KiB 缓冲 → 根目录 14 个扇区线性扫描 → 12 位簇链
+（`offset = cluster * 1.5`，奇数簇取高 12 位）。`read_file` 按簇边界分段读扇区，
+最后一簇只读到真正需要的扇区数，不会踩坏调用者的缓冲区。
+
+**鼠标（`kernel/mouse.cpp`）**：`0xA8` 开辅口 → 读改配置字节（开 bit1 辅中断、清 bit5 辅时钟）→
+`0xFF` 复位 → `0xF6` 默认参数 → `0xF3 100` 采样率 → `0xF4` 开数据上报。
+初始化全程 `cli`（否则 IRQ12/IRQ1 会把 ACK 字节当数据吃掉，握手直接失败）。
+3 字节包：`bit3` 标记包首、`0xC0` 溢出位丢弃整包、`bit0/1/2` 左右中键。
+shell 等待按键的循环里还有 `mouse.poll()` 轮询兜底，防止某些控制器丢中断边沿。
+
+**键盘（`kernel/keyboard.cpp`）**：读 8042 配置字节（开键盘中断、开翻译、清时钟禁止位），
+`0xAE` 使能键盘口，`0xF4` 使能扫描（`0xFA` 超时重发一次），`0xED` 写 LED。
+`0xE0/0xE1` 前缀消费掉，小键盘 0x47–0x53 按 NumLock 映射成数字或导航键，查表前判 `make < 88`。
+
+**RTC 星期**：Sakamoto 公式（处理闰年），`date` 输出 `weekday: Saturday`；月份/日为 0 时打印 `?`。
+
+**控制台**：`putc()` 入口先钳制 `row/col` 再写显存，`sync_cursor()` 里再钳一次，
+所以就算有人直接改内部状态，光标寄存器也不会指到 0xB8000 之外。
+另外 `con.set_overlay_erase()` 让鼠标叠加层在每次输出前先恢复被遮住的字符 ——
+否则打印出来的行会被指针吃掉一个字。
+
+## 9. 踩过的坑（都修了，记下来免得重犯）
+
+1. **UTM 没勾「强制 PS/2」**：8042 一切正常、`0xF4` 也 ACK，但永远没有扫描码。`kbd` 命令就是为此加的。
+2. **初始化时中断抢 ACK**：键盘/鼠标握手靠轮询 `0xFA`，可 IRQ1/IRQ12 同时在读 `0x60`，ACK 随机丢 → 握手失败。
+   解决：初始化阶段 `cli`，结束再 `sti`。
+3. **`0xE8` 命令要带数据字节**：只发 `0xE8` 不发参数，下一个字节（`0xF4`）会被鼠标当成分辨率，
+   数据上报永远开不起来。0.2 干脆不发 `0xE8`，用默认分辨率。
+4. **BPB 卷标长度**：`bpb[43:54] = b"NO_NO_NAME  "`（12 字节）把 512 字节的引导扇区悄悄撑成 513，
+   整份 FAT 表错位一个字节，`ls` 永远是 0 个文件。教训：切片赋值先数清楚字节数。
+5. **`-no-pie -static`**：不加这两个参数，`objcopy -O binary` 会带出 2 MB 的 ELF 空洞；
+   而且入口不一定是 `_start`（编译器会先排别的函数），所以入口偏移从 `nm` 符号表里读。
+6. **引导扇区再也长不大**：`.text` 358 字节 + 64 字节分区表后只剩 90 字节余量，
+   `boot.ld` 里 `ASSERT(SIZEOF(.text) <= 446)` 超界时直接构建失败。
+
+## 10. 下一步（0.3 候选）
+
+- VGA 模式 13h（320×200×256）或 VBE 线性帧缓冲，鼠标指针换成真正的像素绘制
+- FAT12 写入（新建/删除/覆盖），`rootfs` 支持子目录
+- 用户态：TSS + ring 3 + `int 0x80`，`.jaj` 程序跑在 ring 3，崩溃只杀进程不杀内核
+- 分页 + 简单堆（slab）
+- `.jaj` 支持重定位/符号表，程序之间能互相调用库函数
+
+## 11. 已知限制
 
 - 无分页、无多核、无 ACPI 解析；`poweroff` 依赖 QEMU/Bochs 的 ACPI 端口
-- 无文件系统、无用户态、无网络
-- 只支持 VGA 文本和 ASCII；没有中文字库
-- 仅在 QEMU（SeaBIOS）上实测通过；实体机 `dd` 写盘有风险，不建议拿真机做实验
-- 引导只走 EDD，极老的 486 级 BIOS 可能不认（那种机器请自行加 CHS 回退）
+- FAT12 只读、只有根目录 8.3 名字（不支持长文件名/子目录）
+- `.jaj` 程序跑在内核态（ring 0），没有内存保护
+- 只支持 VGA 文本和 ASCII，没有中文字库
+- 只在 QEMU（SeaBIOS）上实测通过
 
 ---
 

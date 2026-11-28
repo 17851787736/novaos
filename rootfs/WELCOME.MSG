@@ -1,0 +1,8 @@
+Welcome to NovaOS!
+
+If you can read this, then:
+  * ATA PIO sector reads work (no more hard-coded LBA in the boot code)
+  * the FAT12 driver walked the root directory and followed a cluster chain
+  * the console survived a file with CRLF line endings
+
+Next stop: .jaj programs (exec HELLO.JAJ) and .jsh scripts.

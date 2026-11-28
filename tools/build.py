@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 """NovaOS build script.
 
-Produces novaos.img: a raw, bootable disk image (MBR boot sector + raw kernel).
+Produces novaos.img: a raw, bootable disk image with
+  * LBA 0        MBR boot sector (partition table at offset 446)
+  * LBA 1..200   the kernel, loaded by the boot sector
+  * LBA 2048..   a FAT12 partition generated from rootfs/ (plus user/*.c
+                 compiled into .jaj programs)
+
 No nasm, no GRUB, no libc required - only gcc/binutils/objcopy.
 
     python3 tools/build.py            # build the image
@@ -10,22 +15,41 @@ No nasm, no GRUB, no libc required - only gcc/binutils/objcopy.
 import argparse
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUILD = os.path.join(ROOT, "build")
+STAGE = os.path.join(BUILD, "rootfs")
 IMAGE = os.path.join(ROOT, "novaos.img")
 QCOW2_IMAGE = os.path.join(ROOT, "novaos.qcow2")
 
 KERNEL_SECTORS = 200              # 200 * 512 = 100 KiB reserved for the kernel
 IMAGE_BYTES = 8 * 1024 * 1024     # 8 MiB raw disk
+PART_LBA = 2048                   # FAT12 partition start (1 MiB in)
+PART_SECTORS = 4096               # 2 MiB partition
+SECTOR = 512
+
+# FAT12 partition parameters (one sector per cluster keeps the driver simple)
+FAT_RESERVED = 1
+FAT_COUNT = 2
+FAT_ROOT_ENTRIES = 224
+FAT_SPC = 1
+FAT_MEDIA = 0xF0
 
 CFLAGS = [
     "-m32", "-std=c++17", "-ffreestanding", "-fno-exceptions", "-fno-rtti",
     "-fno-pic", "-fno-stack-protector", "-fno-asynchronous-unwind-tables",
     "-Os", "-Wall", "-Wextra", "-Wno-unused-parameter", "-I", os.path.join(ROOT, "include"),
+]
+
+USER_CFLAGS = [
+    "-m32", "-std=c99", "-ffreestanding", "-fno-pic", "-fno-stack-protector",
+    "-fno-asynchronous-unwind-tables", "-nostdlib", "-Os", "-Wall", "-no-pie", "-static",
+    "-I", os.path.join(ROOT, "include"),
 ]
 
 QEMU = os.environ.get("QEMU_BIN", "qemu-system-i386")
@@ -37,6 +61,222 @@ def run(cmd):
     subprocess.run(cmd, check=True)
 
 
+# --------------------------------------------------------------------------
+# FAT12 disk image writer
+# --------------------------------------------------------------------------
+def fat_size_sectors(clusters):
+    fat_bytes = (clusters + 2) * 3 // 2 + 1
+    return (fat_bytes + SECTOR - 1) // SECTOR
+
+
+def to_83(name):
+    """'readme.txt' -> ('README', 'TXT'). Raises for names that do not fit."""
+    if "." in name:
+        base, ext = name.rsplit(".", 1)
+    else:
+        base, ext = name, ""
+    allowed = set("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$~!#%&-{}()@^`'")
+    def clean(s):
+        out = ""
+        for ch in s.upper():
+            out += ch if ch in allowed else "_"
+        return out
+    base, ext = clean(base), clean(ext)
+    if not base or len(base) > 8 or len(ext) > 3:
+        raise ValueError(f"{name!r} does not fit 8.3 (base<=8, ext<=3)")
+    return base, ext
+
+
+def fat_date_time(mtime):
+    t = time.localtime(mtime)
+    if t.tm_year < 1980:
+        return 0x0021, 0x0000          # 1980-01-01 00:00
+    date = ((t.tm_year - 1980) << 9) | (t.tm_mon << 5) | t.tm_mday
+    tm = (t.tm_hour << 11) | (t.tm_min << 5) | (t.tm_sec // 2)
+    return date, tm
+
+
+def build_fat12(files, total_sectors=PART_SECTORS):
+    """files: list of (name, bytes, mtime). Returns the partition image."""
+    root_secs = (FAT_ROOT_ENTRIES * 32 + SECTOR - 1) // SECTOR
+
+    fat_secs = 1
+    for _ in range(8):
+        data_secs = total_sectors - FAT_RESERVED - FAT_COUNT * fat_secs - root_secs
+        clusters = data_secs // FAT_SPC
+        new_fat = fat_size_sectors(clusters)
+        if new_fat == fat_secs:
+            break
+        fat_secs = new_fat
+    clusters = (total_sectors - FAT_RESERVED - FAT_COUNT * fat_secs - root_secs) // FAT_SPC
+    if clusters > 4084:
+        raise ValueError(f"{clusters} clusters exceeds the FAT12 limit (4084)")
+
+    # --- FAT tables ------------------------------------------------------
+    fat = bytearray(fat_secs * SECTOR)
+    def set_entry(idx, value):
+        off = idx * 3 // 2
+        if idx & 1:
+            fat[off] = (fat[off] & 0x0F) | ((value & 0x00F) << 4)
+            fat[off + 1] = (value >> 4) & 0xFF
+        else:
+            fat[off] = value & 0xFF
+            fat[off + 1] = (fat[off + 1] & 0xF0) | ((value >> 8) & 0x00F)
+
+    set_entry(0, 0xF00 | FAT_MEDIA)
+    set_entry(1, 0xFFF)
+
+    # --- data region + directory entries --------------------------------
+    data = bytearray()
+    entries = bytearray()
+    next_cluster = 2
+    used_names = set()
+
+    for name, content, mtime in files:
+        base, ext = to_83(name)
+        key = (base, ext)
+        if key in used_names:
+            raise ValueError(f"duplicate 8.3 name after conversion: {base}.{ext}")
+        used_names.add(key)
+
+        nclusters = max(1, (len(content) + FAT_SPC * SECTOR - 1) // (FAT_SPC * SECTOR))
+        start = next_cluster
+        for i in range(nclusters):
+            cur = start + i
+            set_entry(cur, cur + 1 if i < nclusters - 1 else 0xFFF)
+        next_cluster += nclusters
+        if next_cluster - 2 > clusters:
+            raise ValueError(f"partition full while adding {name}")
+
+        chunk = content + b"\0" * (nclusters * FAT_SPC * SECTOR - len(content))
+        data += chunk
+
+        date, tm = fat_date_time(mtime)
+        entry = bytearray(32)
+        entry[0:8] = base.ljust(8).encode()
+        entry[8:11] = ext.ljust(3).encode()
+        entry[11] = 0x20                       # archive
+        entry[22:24] = struct.pack("<H", tm)
+        entry[24:26] = struct.pack("<H", date)
+        entry[26:28] = struct.pack("<H", start)
+        entry[28:32] = struct.pack("<I", len(content))
+        entries += entry
+
+    # --- boot sector with a BPB -----------------------------------------
+    bpb = bytearray(SECTOR)
+    bpb[0:3] = b"\xEB\x3C\x90"
+    bpb[3:11] = b"NOVAOS  "
+    struct.pack_into("<H", bpb, 11, SECTOR)
+    bpb[13] = FAT_SPC
+    struct.pack_into("<H", bpb, 14, FAT_RESERVED)
+    bpb[16] = FAT_COUNT
+    struct.pack_into("<H", bpb, 17, FAT_ROOT_ENTRIES)
+    struct.pack_into("<H", bpb, 19, total_sectors)
+    bpb[21] = FAT_MEDIA
+    struct.pack_into("<H", bpb, 22, fat_secs)
+    struct.pack_into("<H", bpb, 24, 63)        # sectors per track
+    struct.pack_into("<H", bpb, 26, 255)       # heads
+    struct.pack_into("<I", bpb, 28, PART_LBA)  # hidden sectors
+    bpb[36] = 0x80                             # drive number
+    bpb[38] = 0x29                             # extended boot signature
+    struct.pack_into("<I", bpb, 39, 0x12345678)
+    bpb[43:54] = b"NOVAOS     "
+    bpb[54:62] = b"FAT12   "
+    bpb[510:512] = b"\x55\xAA"
+
+    image = bytearray()
+    image += bpb
+    image += fat * FAT_COUNT
+    image += entries.ljust(root_secs * SECTOR, b"\0")
+    image += data
+    pad_to = total_sectors * SECTOR
+    if len(image) > pad_to:
+        raise ValueError("partition image overflow")
+    image += b"\0" * (pad_to - len(image))
+    return bytes(image), fat_secs, clusters
+
+
+def chs_bytes(lba):
+    heads, spt = 255, 63
+    cyl = lba // (heads * spt)
+    head = (lba // spt) % heads
+    sector = lba % spt + 1
+    return bytes([
+        head & 0xFF,
+        (sector & 0x3F) | ((cyl >> 2) & 0xC0),
+        cyl & 0xFF,
+    ])
+
+
+def patch_partition_table(boot_data):
+    """Write one FAT12 entry at offset 446 and keep 0x55AA at 510."""
+    blob = bytearray(boot_data)
+    blob = blob.ljust(512, b"\0")
+    entry = bytearray(16)
+    entry[0] = 0x00                                  # not bootable
+    entry[1:4] = chs_bytes(PART_LBA)
+    entry[4] = 0x01                                  # FAT12
+    entry[5:8] = chs_bytes(PART_LBA + PART_SECTORS - 1)
+    entry[8:12] = struct.pack("<I", PART_LBA)
+    entry[12:16] = struct.pack("<I", PART_SECTORS)
+    blob[446:462] = entry
+    blob[510:512] = b"\x55\xAA"
+    return bytes(blob)
+
+
+# --------------------------------------------------------------------------
+# .jaj user programs
+# --------------------------------------------------------------------------
+JAJ_LOAD_BASE = 0x200000
+JAJ_HEADER_BYTES = 8
+
+
+def build_user_programs(stage_dir):
+    """Compile user/*.c into stage_dir/NAME.JAJ (8-byte header + flat code)."""
+    src_dir = os.path.join(ROOT, "user")
+    if not os.path.isdir(src_dir):
+        return []
+    obj_dir = os.path.join(BUILD, "user")
+    os.makedirs(obj_dir, exist_ok=True)
+    produced = []
+
+    for name in sorted(os.listdir(src_dir)):
+        if not name.endswith(".c"):
+            continue
+        stem = os.path.splitext(name)[0]
+        elf = os.path.join(obj_dir, stem + ".elf")
+        run(["gcc"] + USER_CFLAGS +
+            [f"-Wl,-Ttext={JAJ_LOAD_BASE + JAJ_HEADER_BYTES:#x}",
+             "-Wl,--build-id=none", "-o", elf, os.path.join(src_dir, name)])
+        raw = os.path.join(obj_dir, stem + ".bin")
+        run(["objcopy", "-O", "binary", elf, raw])
+        code = open(raw, "rb").read()
+
+        # The entry is not necessarily the first function: read _start from the
+        # symbol table and store its RVA in the 8-byte header.
+        symbols = subprocess.run(["nm", "-n", elf], capture_output=True, text=True, check=True).stdout
+        entry = None
+        for line in symbols.splitlines():
+            parts = line.split()
+            if len(parts) == 3 and parts[2] == "_start":
+                entry = int(parts[0], 16)
+        if entry is None:
+            raise SystemExit(f"{name}: no _start symbol")
+        rva = entry - JAJ_LOAD_BASE
+        if rva < JAJ_HEADER_BYTES or rva >= len(code):
+            raise SystemExit(f"{name}: _start at {hex(entry)} outside the image")
+        header = b"JAJ1" + struct.pack("<I", rva)
+        out = header + code
+        jaj_name = stem.upper() + ".JAJ"
+        with open(os.path.join(stage_dir, jaj_name), "wb") as f:
+            f.write(out)
+        produced.append((jaj_name, len(out)))
+    return produced
+
+
+# --------------------------------------------------------------------------
+# build / test
+# --------------------------------------------------------------------------
 def build(args):
     os.makedirs(BUILD, exist_ok=True)
     objs = []
@@ -51,9 +291,9 @@ def build(args):
     boot_bin = os.path.join(BUILD, "boot.bin")
     run(["objcopy", "-O", "binary", boot_elf, boot_bin])
 
-    size = os.path.getsize(boot_bin)
-    if size > 512:
-        sys.exit(f"boot sector is {size} bytes, limit 512")
+    boot_size = os.path.getsize(boot_bin)
+    if boot_size > 512:
+        sys.exit(f"boot sector is {boot_size} bytes, limit 512")
 
     # --- kernel sources ---------------------------------------------
     for name in ("entry.S", "irq.S"):
@@ -80,19 +320,47 @@ def build(args):
     ksize = os.path.getsize(kernel_bin)
     if ksize > KERNEL_SECTORS * 512:
         sys.exit(f"kernel is {ksize} bytes, exceeds the {KERNEL_SECTORS * 512} byte load window")
-    print(f"  boot sector: {size} bytes, kernel: {ksize} bytes")
+
+    # --- stage rootfs/ (+ compiled .jaj programs) ---------------------
+    shutil.rmtree(STAGE, ignore_errors=True)
+    os.makedirs(STAGE, exist_ok=True)
+    files = []
+    rootfs = os.path.join(ROOT, "rootfs")
+    if os.path.isdir(rootfs):
+        for name in sorted(os.listdir(rootfs)):
+            src = os.path.join(rootfs, name)
+            if not os.path.isfile(src):
+                print(f"  rootfs: skipping non-file {name} (subdirs unsupported)")
+                continue
+            shutil.copyfile(src, os.path.join(STAGE, name))
+
+    programs = build_user_programs(STAGE)
+    for name in sorted(os.listdir(STAGE)):
+        path = os.path.join(STAGE, name)
+        files.append((name, open(path, "rb").read(), os.path.getmtime(path)))
+
+    part, fat_secs, clusters = build_fat12(files)
+    print("  fat12   : {} files, {} clusters, {} FAT sectors".format(len(files), clusters, fat_secs))
+    for name, size in programs:
+        print(f"  program : {name} ({size} bytes)")
 
     # --- assemble the raw disk image --------------------------------
     def pad(data, size):
         return data + b"\0" * (size - len(data))
 
-    boot_data = open(boot_bin, "rb").read()
+    boot_data = patch_partition_table(open(boot_bin, "rb").read())
     kernel_data = open(kernel_bin, "rb").read()
+    head = boot_data + pad(kernel_data, KERNEL_SECTORS * SECTOR)
+    tail = part + b"\0" * (IMAGE_BYTES - PART_LBA * SECTOR - len(part))
+    if PART_LBA * SECTOR < len(head):
+        sys.exit("kernel overlaps the FAT12 partition")
+
     with open(IMAGE, "wb") as f:
-        f.write(pad(boot_data, 512))
-        f.write(pad(kernel_data, KERNEL_SECTORS * 512))
-        f.write(b"\0" * (IMAGE_BYTES - 512 - KERNEL_SECTORS * 512))
-    print(f"  image: {IMAGE} ({os.path.getsize(IMAGE)} bytes)")
+        f.write(head)
+        f.write(b"\0" * (PART_LBA * SECTOR - len(head)))
+        f.write(tail)
+    print(f"  boot    : {boot_size} bytes, kernel: {ksize} bytes")
+    print(f"  image   : {IMAGE} ({os.path.getsize(IMAGE)} bytes)")
 
     # --- optional QCOW2 copy --------------------------------------
     # qemu-img likes to take a file lock, which some network filesystems do not
@@ -104,7 +372,7 @@ def build(args):
             tmp = os.path.join(tmpdir, "novaos.qcow2")
             run([qemuimg, "convert", "-f", "raw", "-O", "qcow2", IMAGE, tmp])
             shutil.copyfile(tmp, QCOW2_IMAGE)
-            print(f"  qcow2: {QCOW2_IMAGE} ({os.path.getsize(QCOW2_IMAGE)} bytes)")
+            print(f"  qcow2   : {QCOW2_IMAGE} ({os.path.getsize(QCOW2_IMAGE)} bytes)")
         except Exception as exc:                      # noqa: BLE001
             print(f"  qcow2 conversion skipped: {exc}")
         finally:
@@ -120,7 +388,7 @@ def test():
     if QEMU_SHARE:
         cmd += ["-L", QEMU_SHARE]
     print("  booting in QEMU (Ctrl-A x to quit)...")
-    subprocess.run(cmd, input=b"ver\nmem\nhelp\n", timeout=10)
+    subprocess.run(cmd, input=b"ver\nls\ncat README.TXT\n", timeout=15)
 
 
 def main():

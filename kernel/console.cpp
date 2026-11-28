@@ -27,6 +27,10 @@ void Console::init() {
 }
 
 void Console::sync_cursor() {
+    /* Defensive clamp: every write path goes through here, so a bad row/col
+     * can never push the hardware cursor (or a cell index) past the buffer. */
+    if (row_ >= HEIGHT) row_ = HEIGHT - 1;
+    if (col_ >= WIDTH) col_ = WIDTH - 1;
     unsigned pos = row_ * WIDTH + col_;
     hw::outb(0x3D4, 0x0F);
     hw::outb(0x3D5, (uint8_t)(pos & 0xFF));
@@ -56,6 +60,9 @@ void Console::newline() {
 
 void Console::putc(char c) {
     serial_putc(c);
+    if (overlay_erase_) overlay_erase_();
+    if (row_ >= HEIGHT) row_ = HEIGHT - 1;
+    if (col_ >= WIDTH) { col_ = 0; if (++row_ >= HEIGHT) scroll(); }
     if (c == '\n') { newline(); sync_cursor(); return; }
     if (c == '\r') return;
     if (c == '\t') {

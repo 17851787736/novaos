@@ -7,51 +7,152 @@ Keyboard kbd;
 
 namespace {
 
-/* Scan code set 1 -> ASCII, US layout. Index is the make code. */
-const char kNormal[128] = {
+/* Scan code set 1 -> ASCII, US layout.  Numpad keys are handled separately
+ * because their meaning depends on Num Lock. */
+const char kNormal[88] = {
     0,   27, '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '=', '\b', '\t',
     'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', '[', ']', '\n', 0,  'a', 's',
     'd', 'f', 'g', 'h', 'j', 'k', 'l', ';', '\'', '`', 0,  '\\', 'z', 'x', 'c', 'v',
-    'b', 'n', 'm', ',', '.', '/', 0,   '*', 0,   ' ', 0,   0,   0,   0,   0,   0,
+    'b', 'n', 'm', ',', '.', '/', 0,   0,   0,   ' ', 0,   0,   0,   0,   0,   0,
+    0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,
+    0,   0,   0,   0,   0,   0,   0,   0,
 };
 
-const char kShifted[128] = {
+const char kShifted[88] = {
     0,   27, '!', '@', '#', '$', '%', '^', '&', '*', '(', ')', '_', '+', '\b', '\t',
     'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P', '{', '}', '\n', 0,  'A', 'S',
     'D', 'F', 'G', 'H', 'J', 'K', 'L', ':', '"', '~', 0,  '|',  'Z', 'X', 'C', 'V',
-    'B', 'N', 'M', '<', '>', '?', 0,   '*', 0,   ' ', 0,   0,   0,   0,   0,   0,
+    'B', 'N', 'M', '<', '>', '?', 0,   0,   0,   ' ', 0,   0,   0,   0,   0,   0,
+    0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,
+    0,   0,   0,   0,   0,   0,   0,   0,
 };
+
+const uint16_t kPs2Data = 0x60;
+const uint16_t kPs2Status = 0x64;
+const uint16_t kPs2Command = 0x64;
+
+bool wait_input_empty() {
+    for (uint32_t i = 0; i < 200000; ++i)
+        if (!(hw::inb(kPs2Status) & 0x02)) return true;
+    return false;
+}
+
+bool wait_output_full() {
+    for (uint32_t i = 0; i < 200000; ++i)
+        if (hw::inb(kPs2Status) & 0x01) return true;
+    return false;
+}
+
+void flush_output() {
+    for (uint32_t i = 0; i < 64; ++i) {
+        if (!(hw::inb(kPs2Status) & 0x01)) return;
+        (void)hw::inb(kPs2Data);
+    }
+}
+
+bool controller_command(uint8_t cmd) {
+    if (!wait_input_empty()) return false;
+    hw::outb(kPs2Command, cmd);
+    return true;
+}
+
+/* Send a byte to the keyboard and wait for 0xFA (ACK). Resends once. */
+bool kbd_command(uint8_t value) {
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        flush_output();
+        if (!wait_input_empty()) return false;
+        hw::outb(kPs2Data, value);
+        if (!wait_output_full()) {
+            /* Some controllers swallow the first byte right after the
+             * interrupt config write; retry once. */
+            for (uint32_t i = 0; i < 1000; ++i) hw::inb(0x80);
+            continue;
+        }
+        uint8_t ack = hw::inb(kPs2Data);
+        if (ack == 0xFA) return true;
+        if (ack == 0xFE) continue;   /* resend request */
+    }
+    return false;
+}
 
 }  // namespace
 
-void Keyboard::init() {
-    /* drain any stale bytes so the first key is not a leftover */
-    while (hw::inb(0x64) & 0x01) (void)hw::inb(0x60);
-    
+bool Keyboard::init() {
+    info_ = KbdInfo();
+    /* Polling the ACKs below must not race with the IRQ handlers, otherwise
+     * the ISR eats the 0xFA and init "fails" on healthy hardware. */
+    hw::interrupts_off();
+    /* 1. Drain stale bytes so the first key is not a leftover. */
+    flush_output();
+
+    /* 2. Read the 8042 configuration byte: enable translation, unmask both
+     *    interrupts, and make sure the keyboard clock is running.  This is
+     *    the part that breaks when a VM hands the guest a USB keyboard
+     *    without "force PS/2" - the controller still answers, but no data
+     *    ever arrives. */
+    if (controller_command(0x20) && wait_output_full()) {
+        uint8_t config = hw::inb(kPs2Data);
+        info_.translation = (config & 0x40) != 0;
+        config |= 0x40;            /* translate set 2 -> set 1 */
+        config |= 0x01;            /* keyboard interrupt */
+        config |= 0x02;            /* auxiliary (mouse) interrupt */
+        config &= (uint8_t)~0x10;  /* keyboard clock enabled */
+        config &= (uint8_t)~0x20;  /* aux clock enabled */
+        controller_command(0x60);
+        wait_input_empty();
+        hw::outb(kPs2Data, config);
+    }
+
+    /* 3. Enable the keyboard interface, then scanning itself. */
+    controller_command(0xAE);
+    info_.scan_enabled = kbd_command(0xF4);
+    info_.ready = info_.scan_enabled;
+
+    /* 4. A reset is optional; if the keyboard supports it we get 0xFA + 0xAA
+     *    and a sane LED state.  A missing answer is not fatal. */
+    if (info_.scan_enabled) {
+        set_leds();
+    }
+
+    /* 5. KBD interrupt is already unmasked on the PIC in idt.cpp. */
+    hw::interrupts_on();
+    return info_.ready;
+}
+
+void Keyboard::set_leds() {
+    uint8_t leds = (uint8_t)((caps_ ? 0x04 : 0) | (num_ ? 0x02 : 0));
+    if (!kbd_command(0xED)) return;
+    kbd_command(leds);
 }
 
 void Keyboard::push(int code) {
     unsigned next = (head_ + 1) % kBufferSize;
-    if (next == tail_) return;      /* drop on overflow */
+    if (next == tail_) { ++info_.dropped; return; }
     buffer_[head_] = code;
     head_ = next;
-    (void)next;
 }
 
 void Keyboard::on_irq() {
-    uint8_t status = hw::inb(0x64);
+    uint8_t status = hw::inb(kPs2Status);
+    info_.status = status;
     if (!(status & 0x01)) return;
-    handle_scancode(hw::inb(0x60));
+    /* Bit 5 of the status port means "byte came from the aux port": the
+     * mouse driver owns those, so do not eat them here. */
+    if (status & 0x20) return;
+    handle_scancode(hw::inb(kPs2Data));
 }
 
 void Keyboard::handle_scancode(uint8_t code) {
-    if (code == 0xE0) { extended_ = true; return; }
-    if (code == 0xE1) { extended_ = false; return; }
+    ++info_.events;
+    info_.last_code = code;
+
+    if (code == 0xE0 || code == 0xE1) { pending_prefix_ = true; return; }
 
     bool release = (code & 0x80) != 0;
     uint8_t make = (uint8_t)(code & 0x7F);
 
-    if (extended_) {
+    if (pending_prefix_) {
+        pending_prefix_ = false;
         if (!release) {
             switch (make) {
                 case 0x48: push(KeyUp); break;
@@ -63,12 +164,12 @@ void Keyboard::handle_scancode(uint8_t code) {
                 case 0x4F: push(KeyEnd); break;
                 case 0x49: push(KeyPageUp); break;
                 case 0x51: push(KeyPageDown); break;
-                case 0x1C: push('\n'); break;
-                case 0x35: push('/'); break;
+                case 0x52: push(KeyInsert); break;
+                case 0x1C: push('\n'); break;      /* keypad Enter */
+                case 0x35: push('/'); break;       /* keypad divide */
                 default: break;
             }
         }
-        extended_ = false;
         return;
     }
 
@@ -77,20 +178,50 @@ void Keyboard::handle_scancode(uint8_t code) {
         case 0x1D: ctrl_ = !release; return;
         case 0x38: alt_ = !release; return;
         case 0x3A:
-            if (!release) caps_ = !caps_;
+            if (!release) { caps_ = !caps_; set_leds(); }
             return;
+        case 0x45:
+            if (!release) { num_ = !num_; set_leds(); }
+            return;
+        case 0x46:
+            return;   /* scroll lock: ignored, but at least not a stray glyph */
         default: break;
     }
     if (release) return;
 
-    char c = shift_ ? kShifted[make] : kNormal[make];
+    /* Numpad block 0x47..0x53 behaves as digits with Num Lock, otherwise as
+     * cursor navigation.  Mapping them explicitly kills the "numpad garbage"
+     * bug of 0.1. */
+    if (make >= 0x47 && make <= 0x53) {
+        if (num_) {
+            static const char kNumDigits[] = {'7', '8', '9', '-', '4', '5', '6', '+', '1', '2', '3', '0', '.'};
+            char c = kNumDigits[make - 0x47];
+            push((int)(unsigned char)c);
+        } else {
+            switch (make) {
+                case 0x48: push(KeyUp); break;
+                case 0x50: push(KeyDown); break;
+                case 0x4B: push(KeyLeft); break;
+                case 0x4D: push(KeyRight); break;
+                case 0x47: push(KeyHome); break;
+                case 0x4F: push(KeyEnd); break;
+                case 0x49: push(KeyPageUp); break;
+                case 0x51: push(KeyPageDown); break;
+                case 0x52: push(KeyInsert); break;
+                case 0x53: push(KeyDelete); break;
+                default: break;
+            }
+        }
+        return;
+    }
+
+    char c = 0;
+    if (make < 88) c = shift_ ? kShifted[make] : kNormal[make];
     if (caps_) {
-        /* caps lock flips letter case only */
         if (c >= 'a' && c <= 'z') c = (char)(c - 32);
         else if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
     }
     if (c && ctrl_) {
-        /* Ctrl+letter becomes its ASCII control code (Ctrl-C = 3, Ctrl-L = 12) */
         if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) c = (char)(c & 0x1F);
     }
     if (c) push((int)(unsigned char)c);

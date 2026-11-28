@@ -1,6 +1,7 @@
 #include "idt.hpp"
 #include "console.hpp"
 #include "keyboard.hpp"
+#include "mouse.hpp"
 #include "hw.hpp"
 #include "kstd.hpp"
 
@@ -45,8 +46,8 @@ void pic_remap() {
     hw::outb(0xA1, 0x02); hw::io_wait();
     hw::outb(0x21, 0x01); hw::io_wait();
     hw::outb(0xA1, 0x01); hw::io_wait();
-    hw::outb(0x21, 0xFC);  /* only IRQ0 (timer) and IRQ1 (keyboard) unmasked */
-    hw::outb(0xA1, 0xFF);
+    hw::outb(0x21, 0xF8);  /* IRQ0 timer, IRQ1 keyboard, IRQ2 cascade unmasked */
+    hw::outb(0xA1, 0xEF);  /* slave: only IRQ12 (PS/2 mouse) unmasked */
 }
 
 void pit_init_100hz() {
@@ -109,6 +110,7 @@ extern "C" void irq_dispatch(nova::InterruptFrame* f) {
         uint8_t irq = (uint8_t)(f->vector - 32);
         if (irq == 0) ++g_ticks;
         else if (irq == 1) kbd.on_irq();
+        else if (irq == 12) mouse.on_irq();
         if (irq >= 8) hw::outb(0xA0, 0x20);
         hw::outb(0x20, 0x20);
         return;

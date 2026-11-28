@@ -24,6 +24,11 @@ public:
     void write_hex64(uint64_t v);
     void write_dec(int32_t v);
     void set_color(uint8_t c) { color_ = c; }
+    /* Called before every character so a text-mode overlay (the mouse pointer)
+     * restores the cell it was hiding.  Without this the pointer would eat
+     * one glyph of every line printed underneath it. */
+    using OverlayErase = void (*)();
+    void set_overlay_erase(OverlayErase fn) { overlay_erase_ = fn; }
     uint8_t color() const { return color_; }
     unsigned row() const { return row_; }
 
@@ -36,6 +41,7 @@ private:
     uint16_t* mem_ = nullptr;
     unsigned row_ = 0, col_ = 0;
     uint8_t color_ = LightGray;
+    OverlayErase overlay_erase_ = nullptr;
 
     void newline();
     void scroll();
