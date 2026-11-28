@@ -27,6 +27,12 @@ struct JafsInfo {
 class Jafs {
 public:
     bool mount(uint32_t lba, uint32_t sectors);
+    /* Find our own partition in the MBR (type 0x4A) and mount it.  Nothing
+     * here touches FAT12: JAFS only needs the block layer. */
+    bool mount_auto();
+    uint32_t lba() const { return lba_; }
+    uint32_t sectors() const { return sectors_; }
+    const char* where() const { return where_; }
     bool mounted() const { return mounted_; }
     const char* error() const { return error_; }
     bool info(JafsInfo* out);
@@ -52,6 +58,7 @@ private:
     uint32_t sectors_ = 0;
     bool mounted_ = false;
     char error_[64] = {};
+    char where_[24] = "fixed LBA";
 
     uint32_t total_blocks_ = 0;
     uint32_t data_start_ = 0;
@@ -85,5 +92,6 @@ private:
 extern Jafs jafs;
 extern const uint32_t kJafsLba;
 extern const uint32_t kJafsSectors;
+extern const uint8_t kJafsPartType;
 
 }  // namespace nova

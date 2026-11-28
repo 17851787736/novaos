@@ -7,6 +7,7 @@ namespace nova {
 Jafs jafs;
 const uint32_t kJafsLba = 8192;
 const uint32_t kJafsSectors = 2048;
+const uint8_t kJafsPartType = 0x4A;   /* 'J' - our own partition type byte */
 
 namespace {
 const uint32_t kMagicPos = 0;
@@ -45,6 +46,35 @@ bool Jafs::write_block(uint32_t block, const void* src) {
         return fail(blk_error());
     }
     return true;
+}
+
+bool Jafs::mount_auto() {
+    /* Standalone partition: walk the MBR for a type 0x4A entry that really
+     * carries the JAFS magic.  If the table has none (old images), fall back
+     * to the historic fixed LBA so nothing regresses. */
+    uint8_t mbr[512] = {};
+    bool found = false;
+    uint32_t found_lba = 0, found_len = 0;
+    if (blk_read(0, 1, (void*)mbr)) {
+        for (int i = 0; i < 4; ++i) {
+            const uint8_t* e = mbr + 446 + i * 16;
+            if (e[4] != kJafsPartType) continue;
+            uint32_t lba = kstd::read_u32(e + 8);
+            uint32_t len = kstd::read_u32(e + 12);
+            if (!lba || !len) continue;
+            found = true;
+            found_lba = lba;
+            found_len = len;
+            break;
+        }
+    }
+    if (found) {
+        for (int i = 0; i < 20; ++i) where_[i] = 0;
+        kstd::copy(where_, "MBR part type 0x4A", sizeof(where_));
+        return mount(found_lba, found_len);
+    }
+    kstd::copy(where_, "fixed LBA (no MBR entry)", sizeof(where_));
+    return mount(kJafsLba, kJafsSectors);
 }
 
 bool Jafs::mount(uint32_t lba, uint32_t sectors) {

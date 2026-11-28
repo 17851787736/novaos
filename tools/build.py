@@ -4,8 +4,10 @@
 Produces novaos.img: a raw, bootable disk image with
   * LBA 0        MBR boot sector (partition table at offset 446)
   * LBA 1..200   the kernel, loaded by the boot sector
-  * LBA 2048..   a FAT12 partition generated from rootfs/ (plus user/*.c
-                 compiled into .jaj programs)
+  * LBA 2048..   partition 1: FAT12 built from rootfs/ (plus user/*.c
+                 compiled into .jaj programs), type 0x01
+  * LBA 8192..   partition 2: JAFS, its own MBR partition (type 0x4A), no
+                 FAT structures involved
 
 No nasm, no GRUB, no libc required - only gcc/binutils/objcopy.
 
@@ -32,6 +34,7 @@ FLOPPY_IMAGE = os.path.join(ROOT, "novaos.flp")
 CD_IMAGE = os.path.join(ROOT, "novaos.iso")
 JAFS_LBA = 8192                    # JAFS area: LBA 8192 .. 12287 (1 MiB)
 JAFS_SECTORS = 2048
+JAFS_TYPE = 0x4A                  # MBR type byte of the JAFS partition
 
 KERNEL_SECTORS = 400              # 400 * 512 = 200 KiB reserved for the kernel
 IMAGE_BYTES = 8 * 1024 * 1024     # 8 MiB raw disk
@@ -222,18 +225,29 @@ def chs_bytes(lba):
     ])
 
 
-def patch_partition_table(boot_data):
-    """Write one FAT12 entry at offset 446 and keep 0x55AA at 510."""
-    blob = bytearray(boot_data)
-    blob = blob.ljust(512, b"\0")
+def partition_entry(index, lba, sectors, ptype):
+    """One MBR partition table entry (16 bytes)."""
     entry = bytearray(16)
     entry[0] = 0x00                                  # not bootable
-    entry[1:4] = chs_bytes(PART_LBA)
-    entry[4] = 0x01                                  # FAT12
-    entry[5:8] = chs_bytes(PART_LBA + PART_SECTORS - 1)
-    entry[8:12] = struct.pack("<I", PART_LBA)
-    entry[12:16] = struct.pack("<I", PART_SECTORS)
-    blob[446:462] = entry
+    entry[1:4] = chs_bytes(lba)
+    entry[4] = ptype
+    entry[5:8] = chs_bytes(min(lba + sectors - 1, 0xFFFFFF))
+    entry[8:12] = struct.pack("<I", lba)
+    entry[12:16] = struct.pack("<I", sectors)
+    table_offset = 446 + index * 16
+    return table_offset, entry
+
+
+def patch_partition_table(boot_data):
+    """MBR: entry 1 = FAT12, entry 2 = JAFS (its own partition, type 0x4A)."""
+    blob = bytearray(boot_data)
+    blob = blob.ljust(512, b"\0")
+    for index, lba, sectors, ptype in (
+        (0, PART_LBA, PART_SECTORS, 0x01),
+        (1, JAFS_LBA, JAFS_SECTORS, JAFS_TYPE),
+    ):
+        off, entry = partition_entry(index, lba, sectors, ptype)
+        blob[off:off + 16] = entry
     blob[510:512] = b"\x55\xAA"
     return bytes(blob)
 

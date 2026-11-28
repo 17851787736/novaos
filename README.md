@@ -5,7 +5,10 @@
 不需要 GRUB、不需要 nasm、不需要 libc，一条命令编译出可直接引导的 `novaos.img`，
 在 iOS/iPadOS 的 **UTM（QEMU）** 里启动。
 
-当前版本 **0.4**：`help` 自动分页（每屏 8 条、回车翻页）、**JAFS 自制文件系统（可读可写）**、**中文界面（16×16 点阵字库，可中英切换）**。
+当前版本 **0.5**：**JAFS 变成 MBR 里的一块独立分区（类型 `0x4A`），不再挂在 FAT12 后面、也不再依赖任何 FAT 结构**；
+FAT12 那套驱动（BPB、FAT 表、簇链）完全不知道 JAFS 的存在，把整块 FAT12 分区抹成零，JAFS 照样读写。
+
+0.4 的能力：`help` 自动分页（每屏 8 条、回车翻页）、**JAFS 自制文件系统（可读可写）**、**中文界面（16×16 点阵字库，可中英切换）**。
 
 ![help](docs/screenshot-zh-help.png)
 
@@ -61,6 +64,36 @@
 
 **MP4 播放推迟到 0.4**：MP3 的帧解码已经够占内存和算力，MP4 还要 H.264 + 音频同步 + YUV→RGB，
 留到有分页和更大堆之后再上。
+
+## 1.25 v0.5：JAFS 独立分区
+
+0.4 的 JAFS 虽然有自己的超级块和 inode，位置却是写死在 `kJafsLba = 8192` 的"盘尾裸区"，
+MBR 分区表里没有它，所以它天然绑着 FAT12 那套主轴布局，想挪分区就得改代码。
+
+0.5 把它变成真正的一块分区：
+
+| 改动 | 说明 |
+| --- | --- |
+| MBR 长出第二条 | 条目 1 = `0x01` FAT12（LBA 2048 / 4096 扇区），条目 2 = `0x4A` JAFS（LBA 8192 / 2048 扇区），由 `tools/build.py` 一起写入 |
+| `Jafs::mount_auto()` | 内核读 MBR，按类型 `0x4A` 找到 JAFS 分区，取其起始 LBA 与长度再挂载；表里没有这一条（老镜像）才退回写死的 LBA |
+| 不依赖 FAT12 | JAFS 只调用 `blk_read/blk_write`，不读 BPB、不碰 FAT 表、不碰簇链；FAT12 驱动同样不知道 JAFS 存在 |
+| FAT12 选表更严 | 之前是"第一个非空条目"，现在优先挑类型 `0x01`，避免两条分区并存时选错 |
+| `disk` 打印分区表 | 逐条列出类型、起始 LBA、扇区数，`0x01` 标注 FAT12、`0x4A` 标注 JAFS；开机行改成 `jafs: partition @ LBA 8192 (2048 sectors, MBR part type 0x4A)` |
+
+`disk` 现在会把 MBR 分区表逐条列出来：
+
+![partitions](docs/screenshot-partitions.png)
+
+中文模式下 `jls` 直接列出 JAFS 里的 `文档/` 与 `说明.TXT`：
+
+![jafs partition](docs/screenshot-partition-jafs.png)
+
+实测（QEMU，IDE 第二通道主盘）：
+
+* 正常盘：`jafs: partition @ LBA 8192 (2048 sectors, MBR part type 0x4A)`，`jls/jcat/jwrite/jrm` 全通；
+* **把整块 FAT12 分区（4096 扇区）写成全零**：启动行变成 `fat12: not mounted (unsupported sector size)`，
+  而 JAFS 依然 `mounted`，`jls` 照常列出三个文件 —— 这就是"不依赖 FAT12"的证据；
+* 手动删掉 MBR 里的 `0x4A` 条目：回退成 `fixed LBA (no MBR entry)`，老镜像仍能挂载。
 
 ## 1.2 v0.4 相对 v0.3 做了什么
 
@@ -127,11 +160,15 @@ novaos/
 ## 3. 磁盘布局
 
 ```
-LBA 0            引导扇区（我们的 MBR；分区表在偏移 446，类型 0x01 = FAT12）
+LBA 0            引导扇区（我们的 MBR；分区表在偏移 446）
+                   条目 1：类型 0x01 = FAT12，LBA 2048，4096 扇区
+                   条目 2：类型 0x4A = JAFS，LBA 8192，2048 扇区
 LBA 1  .. 200    内核（引导扇区用 BIOS EDD 读 200 个扇区到 0x10000）
 LBA 201 .. 2047  空
-LBA 2048 .. 6143 FAT12 分区（2 MiB）：1 个保留扇区 + 2 份 FAT（各 12 扇区）+ 224 项根目录 + 数据区
-LBA 6144 ..      空（镜像总共 8 MiB）
+LBA 2048 .. 6143 分区 1 = FAT12（2 MiB）：1 个保留扇区 + 2 份 FAT（各 12 扇区）+ 224 项根目录 + 数据区
+LBA 6144 .. 8191 空
+LBA 8192 .. 10239 分区 2 = JAFS（1 MiB = 2048 个 512 B 块）
+LBA 10240 ..     空（镜像总共 8 MiB）
 ```
 
 另外两个副盘由同一条构建命令生成：
@@ -140,7 +177,8 @@ LBA 6144 ..      空（镜像总共 8 MiB）
 novaos.flp   1.44 MB superfloppy：BPB 直接在 LBA 0，没有 MBR（FAT12，media 0xF0，18 扇区/道）
 novaos.iso   ISO9660（interchange level 1，无 Joliet）：CDTEST.TXT，2048 字节/扇区
 
-主盘的 LBA 8192 .. 12287 是 **JAFS 分区**（1 MiB = 2048 个 512 B 块），和 FAT12 共用一块盘。
+JAFS 在 MBR 里有自己的条目（类型 `0x4A`），起始 LBA 与长度都从分区表读，写死在 `kJafsLba` 的只是
+老镜像的兜底值（表里找不到 0x4A 时才会用到）。
 ```
 
 关键点：**引导代码不再硬编码分区位置**，内核启动后读 MBR 分区表拿到起始 LBA，

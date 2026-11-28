@@ -388,7 +388,7 @@ void cmd_echo(int argc, char** argv) {
 void cmd_banner(int, char**);
 
 void cmd_ver(int, char**) {
-    con << "NovaOS 0.4\n";
+    con << "NovaOS 0.5\n";
     con << "  kernel   : 32-bit x86, freestanding C++ (" << __VERSION__ << ")\n";
     con << "  loaded at: 0x10000, end 0x";
     con.write_hex((uint32_t)&_kernel_end);
@@ -396,6 +396,7 @@ void cmd_ver(int, char**) {
     con << "  v0.2     : ATA PIO rw, FAT12, mouse, .jaj/.jsh loader\n";
     con << "  v0.3     : VBE linear fb, floppy, ATAPI+ISO9660, SB16 wav/mp3\n";
     con << "  v0.4     : help paging, JAFS (read/write), zh UI with 16x16 CJK font\n";
+    con << "  v0.5     : JAFS is its own MBR partition (type 0x4A), no FAT12 dependency\n";
 }
 
 void cmd_uptime(int, char**) {
@@ -482,6 +483,25 @@ void cmd_disk(int, char**) {
         con.set_color(Console::LightGray);
     }
     con << "write   : " << (blk_writable() ? "enabled" : "disabled") << "\n";
+
+    /* MBR partition table summary. */
+    if (blk_read(0, 1, sec)) {
+        con << "partitions:\n";
+        for (int i = 0; i < 4; ++i) {
+            const uint8_t* e = sec + 446 + i * 16;
+            if (e[4] == 0) continue;
+            uint32_t lba = (uint32_t)(e[8] | (e[9] << 8) | (e[10] << 16) |
+                                      ((uint32_t)e[11] << 24));
+            uint32_t len = (uint32_t)(e[12] | (e[13] << 8) | (e[14] << 16) |
+                                      ((uint32_t)e[15] << 24));
+            con << "  " << (i + 1) << ": type 0x";
+            con.write_hex(e[4]);
+            con << "  LBA " << lba << "  " << len << " sectors";
+            if (e[4] == 0x01) con << "  (FAT12)";
+            else if (e[4] == kJafsPartType) con << "  (JAFS)";
+            con << "\n";
+        }
+    }
 }
 
 void cmd_pci(int, char**) {
@@ -944,7 +964,7 @@ void cmd_demo(int, char**) {
     gfx.clear(0x101820);
     for (int i = 0; i < 16; ++i)
         gfx.fill_rect(16 + i * 38, 24, 36, 40, Gfx::palette((uint8_t)i));
-    gfx.draw_text(2, 5, "NovaOS 0.4  linear framebuffer + CJK demo", 0xFFFFFF, 0x101820);
+    gfx.draw_text(2, 5, "NovaOS 0.5  linear framebuffer + JAFS partition demo", 0xFFFFFF, 0x101820);
     gfx.draw_text(2, 6, "16-colour palette, rects, lines, 8x16 font", 0x9FE0FF, 0x101820);
     for (int i = 0; i < 40; ++i) {
         uint32_t c = ((uint32_t)(i * 6) << 16) | ((uint32_t)(255 - i * 6) << 8) | 0x60;
@@ -1393,13 +1413,13 @@ void banner() {
     con.set_color(Console::LightCyan);
     if (g_lang == LANG_ZH) {
         con << "  +--------------------------------------------------------------+\n"
-               "  |  NovaOS 0.4   一个自研的 32 位 x86 小操作系统                 |\n"
+               "  |  NovaOS 0.5   一个自研的 32 位 x86 小操作系统                 |\n"
                "  |  图形·软盘·光盘·声卡 · PS/2 · FAT12 · JAFS 自制文件系统       |\n"
                "  |  输入 help 查看命令，输入 lang en 切回英文                   |\n"
                "  +--------------------------------------------------------------+\n";
     } else {
         con << "  +--------------------------------------------------------------+\n"
-               "  |  NovaOS 0.4   a small x86 kernel with a C++ shell            |\n"
+               "  |  NovaOS 0.5   a small x86 kernel with a C++ shell            |\n"
                "  |  gfx / floppy / cd / sound - PS/2 - FAT12 - JAFS             |\n"
                "  |  type 'help' to list commands      build " NOVA_BUILD_STAMP "          |\n"
                "  +--------------------------------------------------------------+\n";
@@ -1515,11 +1535,17 @@ extern "C" void kmain() {
     con << " vbe: " << (vinfo.available ? "available" : "missing") << " mode 0x";
     con.write_hex(vinfo.mode);
     con << " (gfx on / demo / font to switch)\n";
-    if (jafs.mount(kJafsLba, kJafsSectors)) {
+    if (jafs.mount_auto()) {
         JafsInfo ji;
         jafs.info(&ji);
-        con << " jafs: mounted at LBA " << kJafsLba << ", \"" << ji.label << "\", "
-            << ji.free_blocks << " free blocks\n";
+        con << " jafs: partition 2 @ LBA " << jafs.lba() << " (0x";
+        con.write_hex(kJafsPartType);
+        con << "), \"" << ji.label << "\", " << ji.free_blocks << " free blocks\n";
+        if (jafs.where()[0] == 'f') {
+            con.set_color(Console::DarkGray);
+            con << "       (no 0x4A entry in the MBR, used the fixed LBA fallback)\n";
+            con.set_color(Console::LightGray);
+        }
     } else {
         con.set_color(Console::Yellow);
         con << " jafs: not mounted (" << jafs.error() << ")\n";

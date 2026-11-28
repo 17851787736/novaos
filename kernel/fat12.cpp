@@ -102,9 +102,13 @@ bool Fat12::mount(const SectorDevice* dev, bool use_mbr) {
     uint32_t start = 0;
     uint32_t sectors = 0;
     const uint8_t* pt = mbr + 446;
-    for (int i = 0; i < 4; ++i) {
-        const uint8_t* e = pt + i * 16;
-        if (e[4] != 0 && e[4] != 0xEE) {
+    /* Prefer a real FAT type byte: the same table also carries the JAFS
+     * partition (0x4A), and taking the first non-empty entry would lose. */
+    for (int pass = 0; pass < 2 && start == 0; ++pass) {
+        for (int i = 0; i < 4; ++i) {
+            const uint8_t* e = pt + i * 16;
+            if (pass == 0 && e[4] != 0x01) continue;
+            if (pass == 1 && (e[4] == 0 || e[4] == 0xEE)) continue;
             start = rd32(e + 8);
             sectors = rd32(e + 12);
             break;
