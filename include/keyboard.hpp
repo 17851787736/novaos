@@ -34,6 +34,11 @@ struct KbdInfo {
     uint32_t makes;        /* make (press) codes */
     uint32_t breaks;       /* break (release) codes */
     uint32_t ghosts;       /* 0xFF / 0x00 bytes thrown away */
+    uint32_t uart_bytes;   /* bytes actually read from COM1 */
+    uint32_t uart_junk;    /* of those: 0x00 / 0xFF phantom bytes */
+    uint8_t in_log[16];    /* last COM1 bytes, ring */
+    uint8_t in_n;
+    uint8_t in_head;
     uint8_t log[16];       /* last scancodes, ring */
     uint8_t log_n;         /* how many valid entries in log */
     uint8_t log_head;
@@ -48,6 +53,7 @@ public:
     bool ctrl() const { return ctrl_; }
     bool numlock() const { return num_; }
     const KbdInfo& info() const { return info_; }
+    void note_uart_byte(uint8_t b);
     void set_leds();
 
 private:

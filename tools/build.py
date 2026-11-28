@@ -462,7 +462,18 @@ def test():
     subprocess.run(cmd, input=b"ver\nls\ncat README.TXT\n", timeout=15)
 
 
+def write_buildstamp():
+    """A short stamp baked into the banner so a screenshot proves which build runs."""
+    import datetime
+    stamp = datetime.datetime.now().strftime("%m-%d %H:%M")
+    path = os.path.join(ROOT, "include", "buildstamp.hpp")
+    with open(path, "w") as f:
+        f.write('#pragma once\n#define NOVA_BUILD_STAMP "%s"\n' % stamp)
+    return stamp
+
+
 def main():
+    write_buildstamp()
     parser = argparse.ArgumentParser()
     parser.add_argument("--test", action="store_true", help="boot the image in QEMU")
     parser.add_argument("--no-qcow2", action="store_true", help="skip the QCOW2 copy")

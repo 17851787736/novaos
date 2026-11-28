@@ -268,6 +268,12 @@ void Keyboard::handle_scancode(uint8_t code) {
     }
 }
 
+void Keyboard::note_uart_byte(uint8_t b) {
+    info_.in_log[info_.in_head & 15] = b;
+    info_.in_head = (uint8_t)((info_.in_head + 1) & 15);
+    if (info_.in_n < 16) ++info_.in_n;
+}
+
 int Keyboard::get() {
     if (head_ != tail_) {
         int code = buffer_[tail_];
@@ -277,10 +283,12 @@ int Keyboard::get() {
     /* serial console doubles as an input device, which also makes it testable */
     if (hw::inb(0x3F8 + 5) & 0x01) {
         unsigned char c = hw::inb(0x3F8);
+        ++info_.uart_bytes;
+        note_uart_byte(c);
         /* A UART with no terminal behind it hands out 0xFF/0x00 forever.
          * Those are not typed text, and the UTF-8 decoder would turn them
          * into a screenful of '?'. */
-        if (c == 0x00 || c == 0xFF) return KeyNone;
+        if (c == 0x00 || c == 0xFF) { ++info_.uart_junk; return KeyNone; }
         char ch = (char)c;
         if (ch == '\r') ch = '\n';
         return (int)(unsigned char)ch;

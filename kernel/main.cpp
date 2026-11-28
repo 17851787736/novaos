@@ -10,6 +10,7 @@
 #include "ata.hpp"
 #include "fat12.hpp"
 #include "pci.hpp"
+#include "buildstamp.hpp"
 #include "blockdev.hpp"
 #include "jaj.hpp"
 #include "mouse.hpp"
@@ -78,6 +79,7 @@ void cmd_sect(int argc, char** argv);
 void cmd_mouse(int, char**);
 void cmd_kbd(int, char**);
 void cmd_kbdlog(int, char**);
+void cmd_inputlog(int, char**);
 void cmd_exec(int argc, char** argv);
 void cmd_sh(int argc, char** argv);
 void cmd_gfx(int argc, char** argv);
@@ -114,6 +116,7 @@ const Command kCommands[] = {
     {"dev", "dev", "devices this kernel drives", "本内核驱动的设备清单", cmd_dev},
     {"disk", "disk", "block device backend and probe result", "块设备后端与探测结果", cmd_disk},
     {"kbdlog", "kbdlog", "last 16 raw scancodes", "最近 16 个原始扫描码", cmd_kbdlog},
+    {"inputlog", "inputlog", "last 16 bytes read from COM1", "最近 16 个来自串口的字节", cmd_inputlog},
     {"pci", "pci", "print the PCI inventory", "打印 PCI 设备清单", cmd_pci},
     {"date", "date", "read the CMOS real-time clock", "读取 CMOS 实时时钟", cmd_date},
     {"color", "color <0-15>", "set the text color", "设置文字颜色", cmd_color},
@@ -198,6 +201,14 @@ int wait_key() {
 
 /* Reads a line with echo. Returns false when the user pressed Ctrl-C. */
 bool read_line(char* out) {
+    static bool warned_uart = false;
+    if (!warned_uart && kbd.info().uart_junk > 4) {
+        warned_uart = true;
+        con.set_color(Console::DarkGray);
+        con << "note: COM1 has " << kbd.info().uart_junk
+            << " phantom bytes (no terminal attached) - ignored\n";
+        con.set_color(Console::LightGray);
+    }
     static int run_ch_ = 0;          /* flood guard across prompts */
     static unsigned run_n_ = 0;
     static bool run_wiped_ = false;
@@ -488,6 +499,20 @@ void cmd_kbdlog(int, char**) {
         con << " ";
     }
     con << "\n  make=" << i.makes << " break=" << i.breaks << " ghost=" << i.ghosts << "\n";
+}
+
+void cmd_inputlog(int, char**) {
+    const KbdInfo& i = kbd.info();
+    con << "COM1 bytes seen : " << i.uart_bytes << " (" << i.uart_junk << " phantom 0x00/0xFF)\n";
+    con << "last 16 bytes   : ";
+    for (uint8_t n = 0; n < i.in_n; ++n) {
+        uint8_t idx = (uint8_t)((i.in_head + 16 - i.in_n + n) & 15);
+        con << "0x";
+        if (i.in_log[idx] < 16) con << "0";
+        con.write_hex(i.in_log[idx]);
+        con << " ";
+    }
+    con << "\n";
 }
 
 void cmd_dev(int, char**) {
@@ -1376,7 +1401,7 @@ void banner() {
         con << "  +--------------------------------------------------------------+\n"
                "  |  NovaOS 0.4   a small x86 kernel with a C++ shell            |\n"
                "  |  gfx / floppy / cd / sound - PS/2 - FAT12 - JAFS             |\n"
-               "  |  type 'help' to list commands                                |\n"
+               "  |  type 'help' to list commands      build " NOVA_BUILD_STAMP "          |\n"
                "  +--------------------------------------------------------------+\n";
     }
     con.set_color(Console::LightGray);
