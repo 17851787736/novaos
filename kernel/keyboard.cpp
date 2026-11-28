@@ -1,5 +1,6 @@
 #include "keyboard.hpp"
 #include "hw.hpp"
+#include "idt.hpp"
 
 namespace nova {
 
@@ -146,9 +147,17 @@ void Keyboard::handle_scancode(uint8_t code) {
     ++info_.events;
     info_.last_code = code;
 
+    /* Keep a small ring of raw scancodes so `kbdlog` can show what the
+     * controller actually sent - the only way to tell a stuck key apart
+     * from a broken scan code table. */
+    info_.log[info_.log_head & 15] = code;
+    info_.log_head = (uint8_t)((info_.log_head + 1) & 15);
+    if (info_.log_n < 16) ++info_.log_n;
+
     /* 0xFF is the "controller has nothing" byte that some BIOSes and VM
      * keyboards hand out; 0x00 is a phantom.  Neither is a real key. */
-    if (code == 0x00 || code == 0xFF) return;
+    if (code == 0x00 || code == 0xFF) { ++info_.ghosts; return; }
+    if (code & 0x80) ++info_.breaks; else ++info_.makes;
 
     if (code == 0xE0 || code == 0xE1) { pending_prefix_ = true; return; }
 
@@ -241,7 +250,22 @@ void Keyboard::handle_scancode(uint8_t code) {
         repeat_ = 0;
     }
 
-    if (c) push((int)(unsigned char)c);
+    /* A physically stuck key (or a VM that keeps re-sending one) shows up as
+     * the same character many times per second.  Real typing never exceeds
+     * ~15/s for one character, so above that we drop the rest of the burst
+     * until a different key arrives. */
+    if (c) {
+        uint32_t now = uptime_ticks();
+        if (c == flood_char_ && now - flood_tick_ < 300) {
+            ++flood_count_;
+            if (flood_count_ > 6) return;
+        } else {
+            flood_char_ = c;
+            flood_count_ = 1;
+            flood_tick_ = now;
+        }
+        push((int)(unsigned char)c);
+    }
 }
 
 int Keyboard::get() {

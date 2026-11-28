@@ -31,6 +31,12 @@ struct KbdInfo {
     bool ready;            /* 0xF4 (enable scanning) was acknowledged */
     bool scan_enabled;
     bool translation;      /* 8042 is translating set 2 -> set 1 */
+    uint32_t makes;        /* make (press) codes */
+    uint32_t breaks;       /* break (release) codes */
+    uint32_t ghosts;       /* 0xFF / 0x00 bytes thrown away */
+    uint8_t log[16];       /* last scancodes, ring */
+    uint8_t log_n;         /* how many valid entries in log */
+    uint8_t log_head;
 };
 
 class Keyboard {
@@ -48,6 +54,9 @@ private:
     static const unsigned kBufferSize = 256;
     uint8_t last_make_ = 0;   /* previous make code, for the stuck-key guard */
     uint8_t repeat_ = 0;
+    char flood_char_ = 0;     /* same character repeated suspiciously fast */
+    uint8_t flood_count_ = 0;
+    uint32_t flood_tick_ = 0;
     int buffer_[kBufferSize] = {};
     unsigned head_ = 0, tail_ = 0;
 

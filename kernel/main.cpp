@@ -77,6 +77,7 @@ void cmd_fs(int, char**);
 void cmd_sect(int argc, char** argv);
 void cmd_mouse(int, char**);
 void cmd_kbd(int, char**);
+void cmd_kbdlog(int, char**);
 void cmd_exec(int argc, char** argv);
 void cmd_sh(int argc, char** argv);
 void cmd_gfx(int argc, char** argv);
@@ -112,6 +113,7 @@ const Command kCommands[] = {
     {"cpu", "cpu", "CPUID vendor and brand string", "CPUID 厂商与型号", cmd_cpu},
     {"dev", "dev", "devices this kernel drives", "本内核驱动的设备清单", cmd_dev},
     {"disk", "disk", "block device backend and probe result", "块设备后端与探测结果", cmd_disk},
+    {"kbdlog", "kbdlog", "last 16 raw scancodes", "最近 16 个原始扫描码", cmd_kbdlog},
     {"pci", "pci", "print the PCI inventory", "打印 PCI 设备清单", cmd_pci},
     {"date", "date", "read the CMOS real-time clock", "读取 CMOS 实时时钟", cmd_date},
     {"color", "color <0-15>", "set the text color", "设置文字颜色", cmd_color},
@@ -441,6 +443,19 @@ void cmd_disk(int, char**) {
 
 void cmd_pci(int, char**) {
     pci_dump(con, 24);
+}
+
+void cmd_kbdlog(int, char**) {
+    const KbdInfo& i = kbd.info();
+    con << "raw scancodes (oldest first), " << i.log_n << " of 16:\n  ";
+    for (uint8_t n = 0; n < i.log_n; ++n) {
+        uint8_t idx = (uint8_t)((i.log_head + 16 - i.log_n + n) & 15);
+        con << "0x";
+        if (i.log[idx] < 16) con << "0";
+        con.write_hex(i.log[idx]);
+        con << " ";
+    }
+    con << "\n  make=" << i.makes << " break=" << i.breaks << " ghost=" << i.ghosts << "\n";
 }
 
 void cmd_dev(int, char**) {
@@ -783,6 +798,7 @@ void cmd_kbd(int, char**) {
     con << "scanning : " << (i.scan_enabled ? "enabled (0xF4 acked)" : "NOT enabled")
         << ", translation " << (i.translation ? "on" : "off") << "\n";
     con << "events   : " << i.events << " scancode(s), " << i.dropped << " dropped\n";
+    con << "split    : " << i.makes << " make, " << i.breaks << " break, " << i.ghosts << " ghost\n";
     con << "modifiers: shift=" << (kbd.shift() ? 1 : 0) << " ctrl=" << (kbd.ctrl() ? 1 : 0)
         << " numlock=" << (kbd.numlock() ? 1 : 0) << "\n";
     if (i.events == 0) {
