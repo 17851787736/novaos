@@ -31,6 +31,35 @@ inline char* copy(char* dst, const char* src, size_t cap) {
     return dst;
 }
 
+inline void* copy_bytes(void* dst, const void* src, size_t n) {
+    uint8_t* d = (uint8_t*)dst;
+    const uint8_t* s = (const uint8_t*)src;
+    for (size_t i = 0; i < n; ++i) d[i] = s[i];
+    return dst;
+}
+
+inline char* append_str(char* dst, const char* src, size_t cap) {
+    size_t n = strlen(dst);
+    size_t i = 0;
+    for (; n + i + 1 < cap && src[i]; ++i) dst[n + i] = src[i];
+    dst[n + i] = 0;
+    return dst;
+}
+
+inline void fill_bytes(void* dst, uint8_t value, size_t n) {
+    uint8_t* d = (uint8_t*)dst;
+    for (size_t i = 0; i < n; ++i) d[i] = value;
+}
+
+/* Formats a byte as two hex digits in a static-free way: caller passes a 3-byte buffer. */
+inline const char* hex_byte_buf(uint8_t v, char* buf) {
+    const char* digits = "0123456789abcdef";
+    buf[0] = digits[(v >> 4) & 0xF];
+    buf[1] = digits[v & 0xF];
+    buf[2] = 0;
+    return buf;
+}
+
 inline bool is_space(char c) { return c == ' ' || c == '\t'; }
 
 /* Parses decimal or 0x-prefixed hex. */

@@ -11,6 +11,15 @@
 #include "fat12.hpp"
 #include "jaj.hpp"
 #include "mouse.hpp"
+#include "vbe.hpp"
+#include "floppy.hpp"
+#include "cdrom.hpp"
+#include "iso9660.hpp"
+#include "sound.hpp"
+#include "wav.hpp"
+#include "mp3.hpp"
+#include "sector.hpp"
+#include "gfx.hpp"
 
 namespace nova {
 
@@ -63,6 +72,20 @@ void cmd_mouse(int, char**);
 void cmd_kbd(int, char**);
 void cmd_exec(int argc, char** argv);
 void cmd_sh(int argc, char** argv);
+void cmd_gfx(int argc, char** argv);
+void cmd_demo(int argc, char** argv);
+void cmd_font(int argc, char** argv);
+void cmd_floppy(int argc, char** argv);
+void cmd_fls(int argc, char** argv);
+void cmd_fcat(int argc, char** argv);
+void cmd_fstat(int argc, char** argv);
+void cmd_cdinfo(int argc, char** argv);
+void cmd_cdprobe(int argc, char** argv);
+void cmd_sound(int argc, char** argv);
+void cmd_wav(int argc, char** argv);
+void cmd_mp3(int argc, char** argv);
+void cmd_cdls(int argc, char** argv);
+void cmd_cdcat(int argc, char** argv);
 
 const Command kCommands[] = {
     {"help",     "help",              "list all commands",              cmd_help},
@@ -91,6 +114,20 @@ const Command kCommands[] = {
     {"kbd",     "kbd",                "8042 / keyboard diagnostics",     cmd_kbd},
     {"exec",     "exec <file> [args]","run .jaj or .jsh from disk",      cmd_exec},
     {"sh",       "sh <file.jsh>",     "run a command script",            cmd_sh},
+    {"gfx",      "gfx [on|off|info]", "VBE graphics mode (640x480x32)",  cmd_gfx},
+    {"demo",     "demo",              "draw shapes + text on the LFB",   cmd_demo},
+    {"font",     "font",              "ASCII 8x16 sample page",          cmd_font},
+    {"floppy",   "floppy",           "floppy controller + drive A",     cmd_floppy},
+    {"fls",      "fls",              "list files on the floppy",        cmd_fls},
+    {"fcat",     "fcat <file>",      "print a file from the floppy",    cmd_fcat},
+    {"fstat",    "fstat <file>",     "floppy file size/cluster/date",   cmd_fstat},
+    {"cdinfo",   "cdinfo",           "ATAPI + ISO9660 state",           cmd_cdinfo},
+    {"cdprobe",  "cdprobe",          "raw IDE/ATAPI signature probe",   cmd_cdprobe},
+    {"cdls",     "cdls [dir]",       "list files on the CD",            cmd_cdls},
+    {"cdcat",    "cdcat <path>",     "print a file from the CD",        cmd_cdcat},
+    {"sound",    "sound",            "Sound Blaster 16 state",          cmd_sound},
+    {"wav",      "wav <file>",       "play a PCM WAV from the disk",    cmd_wav},
+    {"mp3",      "mp3 <file>",       "decode + play an MP3 (minimp3)",  cmd_mp3},
 };
 constexpr int kCommandCount = (int)(sizeof(kCommands) / sizeof(kCommands[0]));
 
@@ -227,12 +264,13 @@ void cmd_echo(int argc, char** argv) {
 void cmd_banner(int, char**);
 
 void cmd_ver(int, char**) {
-    con << "NovaOS 0.2\n";
+    con << "NovaOS 0.3\n";
     con << "  kernel   : 32-bit x86, freestanding C++ (" << __VERSION__ << ")\n";
     con << "  loaded at: 0x10000, end 0x";
     con.write_hex((uint32_t)&_kernel_end);
     con << "\n  build    : " << __DATE__ << " " << __TIME__ << "\n";
     con << "  v0.2     : ATA PIO rw, FAT12, mouse, .jaj/.jsh loader\n";
+    con << "  v0.3     : VBE linear fb, floppy, ATAPI+ISO9660, SB16 wav/mp3\n";
 }
 
 void cmd_uptime(int, char**) {
@@ -652,6 +690,290 @@ void cmd_kbd(int, char**) {
 }
 
 /* ---------------------------------------------------------------- */
+/* graphics                                                          */
+/* ---------------------------------------------------------------- */
+bool enter_gfx() {
+    const VbeInfo& info = vbe_info();
+    if (!info.available || info.mode == 0) {
+        con << "gfx: no VBE mode 640x480x32 with a linear framebuffer\n";
+        return false;
+    }
+    if (!vbe_set_mode(info.mode)) {
+        con << "gfx: BIOS refused mode 0x";
+        con.write_hex(info.mode);
+        con << "\n";
+        return false;
+    }
+    con.use_gfx(true);
+    if (!gfx.active()) {
+        vbe_set_mode(0x03);
+        con.use_gfx(false);
+        con << "gfx: framebuffer init failed (bpp != 32?)\n";
+        return false;
+    }
+    con << "gfx: mode 0x";
+    con.write_hex(info.mode);
+    con << " " << gfx.mode().width << "x" << gfx.mode().height << "x" << (int)gfx.mode().bpp
+        << ", fb 0x";
+    con.write_hex(gfx.mode().fb);
+    con << ", " << (int)gfx.mode().cols << "x" << (int)gfx.mode().rows << " text cells\n";
+    return true;
+}
+
+void leave_gfx() {
+    vbe_set_mode(0x03);
+    con.use_gfx(false);
+    con << "gfx: back to VGA text mode\n";
+}
+
+void cmd_gfx(int argc, char** argv) {
+    if (argc < 2 || kstd::strcmp(argv[1], "info") == 0) {
+        const VbeInfo& i = vbe_info();
+        con << "VBE      : " << (i.available ? "available" : "not available")
+            << " v" << ((i.version >> 8) & 0xFF) << "." << ((i.version >> 4) & 0x0F) << "\n";
+        if (i.available) {
+            con << "vendor   : " << i.vendor << "\n";
+            con << "product  : " << i.product << "\n";
+            con << "video    : " << i.video_mem_kb << " KiB, " << i.mode_count << " mode(s) advertised\n";
+            con << "selected : mode 0x";
+            con.write_hex(i.mode);
+            con << " -> " << i.mode_info.width << "x" << i.mode_info.height << "x"
+                << (int)i.mode_info.bpp << ", pitch " << i.mode_info.pitch
+                << ", fb 0x";
+            con.write_hex(i.mode_info.fb_phys);
+            con << "\n";
+        }
+        con << "current  : " << (con.gfx_mode() ? "framebuffer" : "VGA text") << "\n";
+        return;
+    }
+    if (kstd::strcmp(argv[1], "on") == 0) {
+        if (con.gfx_mode()) { con << "gfx: already on\n"; return; }
+        enter_gfx();
+        mouse.redraw();
+        return;
+    }
+    if (kstd::strcmp(argv[1], "off") == 0) {
+        if (!con.gfx_mode()) { con << "gfx: already in text mode\n"; return; }
+        leave_gfx();
+        return;
+    }
+    con << "usage: gfx [on|off|info]\n";
+}
+
+void cmd_demo(int, char**) {
+    if (!con.gfx_mode() && !enter_gfx()) return;
+    const GfxMode& m = gfx.mode();
+    gfx.clear(0x101820);
+    for (int i = 0; i < 16; ++i)
+        gfx.fill_rect(16 + i * 38, 24, 36, 40, Gfx::palette((uint8_t)i));
+    gfx.draw_text(2, 5, "NovaOS 0.3  linear framebuffer demo", 0xFFFFFF, 0x101820);
+    gfx.draw_text(2, 6, "16-colour palette, rects, lines, 8x16 font", 0x9FE0FF, 0x101820);
+    for (int i = 0; i < 40; ++i) {
+        uint32_t c = ((uint32_t)(i * 6) << 16) | ((uint32_t)(255 - i * 6) << 8) | 0x60;
+        gfx.line(20, 400, 20 + i * 15, 460 - (i % 2) * 0, c);
+    }
+    gfx.frame_rect(8, 8, m.width - 16, m.height - 16, 0x00FFAA);
+    con.set_cursor(m.rows - 3, 0);
+    /* a sine-ish wave drawn with integer maths */
+    int prev_y = 0;
+    for (int x = 0; x < (int)m.width; ++x) {
+        int y = 300 + ((x * 7) % 90) - 45;
+        if (x) gfx.line(x - 1, prev_y, x, y, 0xFFAA00);
+        prev_y = y;
+    }
+    con << "demo: drew on 0x";
+    con.write_hex(m.fb);
+    con << " (" << m.width << "x" << m.height << ")\n";
+}
+
+void cmd_font(int, char**) {
+    if (!con.gfx_mode() && !enter_gfx()) return;
+    gfx.clear(0x000000);
+    for (int i = 0; i < 6; ++i) {
+        char line[65];
+        int n = 0;
+        for (int c = 32 + i * 16; c < 32 + (i + 1) * 16; ++c) line[n++] = (char)c;
+        line[n] = 0;
+        gfx.draw_text(2, i * 2, line, 0xFFFFFF, 0x000000);
+    }
+    gfx.draw_text(2, 13, "The quick brown fox jumps over the lazy dog 0123456789", 0x55FF55, 0x000000);
+    gfx.draw_text(2, 15, "nova> exec HELLO.JAJ a1 b2", 0xFFFF55, 0x000000);
+    con.set_cursor(18, 0);
+    con << "font: 96 ASCII glyphs rendered at 8x16\n";
+}
+
+/* ---------------------------------------------------------------- */
+/* floppy + CD-ROM                                                   */
+/* ---------------------------------------------------------------- */
+static Fat12 g_floppy_fs;
+static bool g_floppy_mounted = false;
+static uint8_t g_file_buffer[48 * 1024];
+
+static bool mount_floppy() {
+    if (g_floppy_mounted) return true;
+    if (!g_floppy_fs.mount(&floppySectors, false)) {
+        con << "floppy: " << g_floppy_fs.error() << "\n";
+        return false;
+    }
+    g_floppy_mounted = true;
+    return true;
+}
+
+void cmd_floppy(int, char**) {
+    bool ok = floppy.init();
+    con << "fdc  : " << (ok ? "ready" : "not ready");
+    if (!ok) con << " (" << floppy.last_error() << ")";
+    con << "\n";
+    if (ok)
+        con << "drive: A, 1.44 MB, " << floppy.sectors_per_track() << " sectors/track, "
+            << floppy.heads() << " heads, 80 cylinders, DMA channel 2\n";
+    if (mount_floppy())
+        con << "fat12: mounted (superfloppy, BPB at sector 0)\n";
+}
+
+void cmd_fls(int, char**) {
+    if (!mount_floppy()) return;
+    FatEntry entries[32];
+    int count = 0;
+    if (!g_floppy_fs.list(entries, 32, &count)) { con << "fls: " << g_floppy_fs.error() << "\n"; return; }
+    con << count << " file(s) on the floppy:\n";
+    for (int i = 0; i < count; ++i) {
+        con << "  " << entries[i].name << "  " << entries[i].size << " bytes\n";
+    }
+}
+
+void cmd_fstat(int argc, char** argv) {
+    if (argc < 2) { con << "usage: fstat <file>\n"; return; }
+    if (!mount_floppy()) return;
+    FatEntry e;
+    if (!g_floppy_fs.stat(argv[1], &e)) { con << "fstat: " << g_floppy_fs.error() << "\n"; return; }
+    con << e.name << "\n  size    : " << e.size << " bytes\n  cluster : " << e.cluster
+        << "\n  date    : " << (int)((e.date >> 9) + 1980) << "-" << (int)((e.date >> 5) & 0xF)
+        << "-" << (int)(e.date & 0x1F) << " " << (int)(e.time >> 11) << ":" << (int)((e.time >> 5) & 0x3F)
+        << "\n";
+}
+
+void cmd_fcat(int argc, char** argv) {
+    if (argc < 2) { con << "usage: fcat <file>\n"; return; }
+    if (!mount_floppy()) return;
+    uint32_t size = 0;
+    if (!g_floppy_fs.read_file(argv[1], g_file_buffer, sizeof(g_file_buffer), &size)) {
+        con << "fcat: " << g_floppy_fs.error() << "\n";
+        return;
+    }
+    for (uint32_t i = 0; i < size; ++i) con.putc((char)g_file_buffer[i]);
+    if (!size || g_file_buffer[size - 1] != '\n') con << "\n";
+}
+
+void cmd_cdinfo(int, char**) {
+    if (!iso.mount()) { con << "cdinfo: " << iso.error() << "\n"; return; }
+    con << "atapi: CD-ROM present, " << cdrom.capacity() << " sectors of 2048 bytes ("
+        << (cdrom.capacity() * 2048) / (1024 * 1024) << " MiB)\n";
+    con << "iso  : mounted, PVD sector 16, volume " << iso.volume_sectors() << " sectors\n";
+}
+
+void cmd_cdprobe(int, char**) {
+    struct Cand { uint16_t io; uint8_t dev; const char* name; };
+    static const Cand cands[4] = {
+        {0x1F0, 0xA0, "primary master"},
+        {0x1F0, 0xB0, "primary slave"},
+        {0x170, 0xA0, "secondary master"},
+        {0x170, 0xB0, "secondary slave"},
+    };
+    for (const Cand& c : cands) {
+        hw::outb(c.io + 6, c.dev);
+        for (int i = 0; i < 4; ++i) hw::inb(0x3F6);
+        uint8_t st = hw::inb(c.io + 7);
+        uint8_t sc = hw::inb(c.io + 2);
+        uint8_t lo = hw::inb(c.io + 4);
+        uint8_t hi = hw::inb(c.io + 5);
+        con << c.name << ": status 0x";
+        con.write_hex(st);
+        con << " count 0x";
+        con.write_hex(sc);
+        con << " cyl 0x";
+        con.write_hex(hi * 256 + lo);
+        con << (lo == 0x14 && hi == 0xEB ? "  [ATAPI]" : (st == 0xFF ? "  [none]" : "  [ata?]"));
+        con << "\n";
+    }
+}
+
+void cmd_cdls(int argc, char** argv) {
+    if (!iso.mount()) { con << "cdls: " << iso.error() << "\n"; return; }
+    IsoEntry entries[32];
+    int count = 0;
+    if (!iso.list_root(entries, 32, &count)) { con << "cdls: " << iso.error() << "\n"; return; }
+    con << count << " entr(ies) in the ISO root:\n";
+    for (int i = 0; i < count; ++i) {
+        con << "  " << (entries[i].dir ? "<DIR> " : "      ") << entries[i].name;
+        if (!entries[i].dir) con << "  " << entries[i].size << " bytes";
+        con << "\n";
+    }
+}
+
+void cmd_cdcat(int argc, char** argv) {
+    if (argc < 2) { con << "usage: cdcat <path>\n"; return; }
+    if (!iso.mount()) { con << "cdcat: " << iso.error() << "\n"; return; }
+    IsoEntry e;
+    if (!iso.find(argv[1], &e)) { con << "cdcat: " << iso.error() << "\n"; return; }
+    uint32_t size = 0;
+    if (!iso.read_file(e, g_file_buffer, sizeof(g_file_buffer), &size)) {
+        con << "cdcat: " << iso.error() << "\n";
+        return;
+    }
+    for (uint32_t i = 0; i < size; ++i) con.putc((char)g_file_buffer[i]);
+    if (!size || g_file_buffer[size - 1] != '\n') con << "\n";
+}
+
+/* ---------------------------------------------------------------- */
+/* sound                                                             */
+/* ---------------------------------------------------------------- */
+static uint8_t g_pcm_buffer[64 * 1024];
+
+void cmd_sound(int, char**) {
+    if (!sound.init()) { con << "sound: " << sound.last_error() << "\n"; return; }
+    con << "sb16 : DSP ready at 0x220, version 0x";
+    con.write_hex(sound.version());
+    con << "\n      8-bit mono PIO-free playback, DMA channel 1, IRQ 5\n";
+    con << "mixer: " << (sound.ready() ? "initialised" : "not initialised") << "\n";
+}
+
+void cmd_wav(int argc, char** argv) {
+    if (argc < 2) { con << "usage: wav <file.wav>\n"; return; }
+    if (!sound.init()) { con << "wav: " << sound.last_error() << "\n"; return; }
+
+    uint32_t size = 0;
+    if (!fs.read_file(argv[1], g_file_buffer, sizeof(g_file_buffer), &size)) {
+        con << "wav: " << fs.error() << "\n";
+        return;
+    }
+    WavInfo info;
+    const char* err = "";
+    if (!wav_parse(g_file_buffer, size, &info, &err)) { con << "wav: " << err << "\n"; return; }
+
+    uint32_t bytes = wav_to_u8_mono(g_file_buffer, info, g_pcm_buffer, sizeof(g_pcm_buffer));
+    con << argv[1] << ": " << info.rate << " Hz, " << info.channels << " ch, "
+        << info.bits << "-bit, " << bytes << " mono bytes (" << (bytes * 10 / info.rate) / 10 << "s)\n";
+    if (!bytes) { con << "wav: empty\n"; return; }
+    if (!sound.play(g_pcm_buffer, bytes, info.rate)) { con << "wav: " << sound.last_error() << "\n"; return; }
+    con << "wav: done (" << sound.chunks() << " DMA chunks)\n";
+}
+
+void cmd_mp3(int argc, char** argv) {
+    if (argc < 2) { con << "usage: mp3 <file.mp3>\n"; return; }
+    uint32_t size = 0;
+    if (!fs.read_file(argv[1], g_file_buffer, sizeof(g_file_buffer), &size)) {
+        con << "mp3: " << fs.error() << "\n";
+        return;
+    }
+    con << argv[1] << ": " << size << " bytes, decoding with minimp3...\n";
+    uint32_t frames = 0;
+    const char* err = "";
+    if (!mp3.play(g_file_buffer, size, &frames, &err)) { con << "mp3: " << err << "\n"; return; }
+    con << "mp3: decoded " << frames << " samples, played through the SB16\n";
+}
+
+/* ---------------------------------------------------------------- */
 void tokenize(char* line, char** argv, int max_args) {
     int argc = 0;
     char* p = line;
@@ -787,8 +1109,8 @@ void banner() {
     con.set_color(Console::LightCyan);
     con <<
         "  +--------------------------------------------------------------+\n"
-        "  |  NovaOS 0.2   a small x86 kernel with a C++ shell            |\n"
-        "  |  32-bit protected mode - VGA text - PS/2 - PIT - FAT12       |\n"
+        "  |  NovaOS 0.3   a small x86 kernel with a C++ shell            |\n"
+        "  |  protected mode - gfx/floppy/cd/sound - PS/2 - FAT12          |\n"
         "  |  type 'help' to list commands                                |\n"
         "  +--------------------------------------------------------------+\n";
     con.set_color(Console::LightGray);
@@ -844,6 +1166,7 @@ extern "C" void kmain() {
     con.set_color(Console::LightGray);
     banner();
     idt_init();
+    vbe_init();
     kbd.init();
     mouse.init();
     con.set_overlay_erase(mouse_hide);
@@ -859,6 +1182,10 @@ extern "C" void kmain() {
     }
     con << " kbd scanning: " << (kbd.info().scan_enabled ? "on" : "off")
         << "   mouse: " << (mouse.ready() ? "ok" : "FAILED") << "\n";
+    const VbeInfo& vinfo = vbe_info();
+    con << " vbe: " << (vinfo.available ? "available" : "missing") << " mode 0x";
+    con.write_hex(vinfo.mode);
+    con << " (gfx on / demo / font to switch)\n";
     con.set_color(Console::LightGray);
     con << "\n";
 

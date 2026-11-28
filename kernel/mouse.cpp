@@ -1,6 +1,7 @@
 #include "mouse.hpp"
 #include "hw.hpp"
 #include "kstd.hpp"
+#include "gfx.hpp"
 
 namespace nova {
 
@@ -169,13 +170,58 @@ void Mouse::move_to(int x, int y) {
 }
 
 void Mouse::restore() {
+    if (gfx.active()) {
+        if (ptr_valid_) {
+            gfx.restore(ptr_x_, ptr_y_, kPtrW, kPtrH, saved_pixels_);
+            ptr_valid_ = false;
+        }
+        return;
+    }
     if (cursor_col_ < 0) return;
     uint16_t* vga = reinterpret_cast<uint16_t*>(0xB8000);
     vga[cursor_row_ * 80 + cursor_col_] = saved_cell_;
     cursor_col_ = cursor_row_ = -1;
 }
 
+namespace {
+/* 8x12 arrow: 1 = white fill, 2 = dark outline, 0 = transparent */
+const uint8_t kArrow[12][8] = {
+    {1,0,0,0,0,0,0,0},
+    {1,1,0,0,0,0,0,0},
+    {1,2,1,0,0,0,0,0},
+    {1,2,2,1,0,0,0,0},
+    {1,2,2,2,1,0,0,0},
+    {1,2,2,2,2,1,0,0},
+    {1,2,2,2,2,2,1,0},
+    {1,2,2,2,2,2,2,1},
+    {1,2,2,2,1,1,1,1},
+    {1,2,1,2,1,0,0,0},
+    {1,1,0,1,2,1,0,0},
+    {0,0,0,0,1,1,0,0},
+};
+}  // namespace
+
 void Mouse::draw() {
+    if (gfx.active()) {
+        int x = state_.x, y = state_.y;
+        if (x > kWidth - kPtrW) x = kWidth - kPtrW;
+        if (y > kHeight - kPtrH) y = kHeight - kPtrH;
+        if (ptr_valid_ && x == ptr_x_ && y == ptr_y_) return;
+        restore();
+        if (!gfx.save(x, y, kPtrW, kPtrH, saved_pixels_)) return;
+        for (int row = 0; row < 12; ++row)
+            for (int col = 0; col < 8; ++col) {
+                uint8_t kind = kArrow[row][col];
+                if (!kind) continue;
+                uint32_t rgb = (kind == 1) ? 0xFFFFFF : 0x000000;
+                gfx.pixel(x + col, y + row, rgb);
+            }
+        ptr_x_ = x;
+        ptr_y_ = y;
+        ptr_valid_ = true;
+        return;
+    }
+
     uint16_t* vga = reinterpret_cast<uint16_t*>(0xB8000);
     int col = state_.x / 8;
     int row = state_.y / 16;

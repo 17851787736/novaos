@@ -1,4 +1,5 @@
 #include "ata.hpp"
+#include "sector.hpp"
 #include "hw.hpp"
 #include "kstd.hpp"
 
@@ -129,5 +130,13 @@ bool Ata::write(uint32_t lba, uint8_t count, const void* buffer) {
     kstd::copy(error_, "ok", sizeof(error_));
     return true;
 }
+
+namespace {
+bool ata_read_adapter(uint32_t lba, uint8_t count, void* buffer) {
+    return ata.read(lba, count, buffer);
+}
+}  // namespace
+
+const SectorDevice ataSectors = {ata_read_adapter, "ata", 0};
 
 }  // namespace nova

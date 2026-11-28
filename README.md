@@ -1,10 +1,18 @@
 # NovaOS
 
 一个从零自研的 32 位 x86 小型操作系统：**自己的引导扇区 + C++ 内核 + 交互式 C++ Shell，
-外加 FAT12 文件系统和自己定义的二进制程序格式**。不需要 GRUB、不需要 nasm、不需要 libc，
-一条命令编译出可直接引导的 `novaos.img`，在 iOS/iPadOS 的 **UTM（QEMU）** 里启动。
+外加 FAT12 文件系统、VBE 线性帧缓冲、软驱/光驱/声卡驱动和自己定义的二进制程序格式**。
+不需要 GRUB、不需要 nasm、不需要 libc，一条命令编译出可直接引导的 `novaos.img`，
+在 iOS/iPadOS 的 **UTM（QEMU）** 里启动。
 
-当前版本 **0.2**。
+当前版本 **0.3**。0.3 的重点是 **图形 + 三种外设（软盘、光盘、声卡）**：
+
+![demo](docs/screenshot-demo.png)
+
+线性帧缓冲 640×480×32：16 色调色条、8×16 点阵字体、射线与方波，全是我们自己算的像素。
+`font` 命令能把 96 个 ASCII 字形铺成一页看着玩：
+
+![font](docs/screenshot-font.png)
 
 ![files](docs/screenshot-files.png)
 
@@ -33,6 +41,22 @@
 | 控制台长行花屏 | 所有写入路径统一钳制 `row/col`，光标寄存器永不越界 |
 | 加载二进制程序 | 自研 `.jaj` 格式（8 字节头 + 平铺代码 + 函数指针 API），以及 `.jsh` 文本脚本（逐行交给 shell） |
 
+## 1.1 v0.3 相对 v0.2 做了什么
+
+| 需求 | 实现情况 |
+| --- | --- |
+| 图形 | Bochs/QEMU **dispi VBE**（端口 `0x1CE/0x1CF`）+ PCI BAR0 拿线性帧缓冲，运行时切 640×480×32 并**能切回 VGA 文本**；`Gfx` 单例负责清屏/像素/矩形/线/字符/保存恢复，控制台变成双后端（80×25 文本 / 80×30 图形），鼠标指针在图形模式下改用 8×12 像素箭头 |
+| 软盘驱动 | 82077 FDC（`0x3F0-0x3F7`）+ ISA DMA ch2，1.44 MB / 18 扇区 / 2 磁头 / 80 柱面；复位后必须用 `SENSE INTERRUPT` 取结果，否则永远等不到中断 |
+| 光盘驱动 | ATAPI PIO（四个 IDE 位置自动探测）+ `READ(12)`；上面套一层 ISO9660（PVD、根目录记录、目录项遍历、路径查找） |
+| 声卡 | Sound Blaster 16（`0x220`）：DSP reset 握手、mixer 版本、单周期 8-bit 单声道 DMA ch1，缓冲区在物理 `0x60000` |
+| WAV 播放 | 自己写 RIFF 解析（只认 PCM），8/16-bit、单/双声道统一转成 8-bit 无符号单声道再喂给 SB16 |
+| MP3 播放 | **minimp3**（CC0 单头文件）编进内核，`MINIMP3_ONLY_MP3` + 关 SIMD；浮点解码后压成 8-bit 单声道走同一条 DMA 路径 |
+| 文件系统通用化 | 新增 `SectorDevice` 抽象，FAT12 变成「给什么设备就读什么设备」，主盘/软盘（superfloppy，BPB 在 LBA0）/光盘（2048→512 视图）共用一个驱动 |
+| 构建脚本 | 除 `novaos.img`/`novaos.qcow2` 之外再产出 `novaos.flp`（FAT12 软盘）和 `novaos.iso`（ISO9660 光盘） |
+
+**MP4 播放推迟到 0.4**：MP3 的帧解码已经够占内存和算力，MP4 还要 H.264 + 音频同步 + YUV→RGB，
+留到有分页和更大堆之后再上。
+
 ## 2. 目录结构
 
 ```
@@ -47,13 +71,26 @@ novaos/
 ├── kernel/mouse.cpp       PS/2 鼠标：握手、IRQ12、轮询兜底、文本模式绘制
 ├── kernel/ata.cpp         ATA PIO，LBA28，读写扇区 + 错误上报
 ├── kernel/fat12.cpp       FAT12 只读：mount / list / stat / read_file
+├── kernel/gfx.cpp         图形绘制原语 + 16 色 VGA 调色板 + 8×16 字体渲染
+├── kernel/vbe.cpp         dispi VBE：PCI 找显卡、BAR0、切/退 640×480×32
+├── kernel/floppy.cpp      82077 FDC + ISA DMA ch2（1.44 MB）
+├── kernel/cdrom.cpp       ATAPI PIO：IDENTIFY PACKET、PACKET + READ(12)
+├── kernel/iso9660.cpp     ISO9660：PVD、根目录、查找、读文件
+├── kernel/sound.cpp       SB16：DSP、mixer、单周期 8-bit DMA
+├── kernel/wav.cpp         RIFF/PCM 解析 + 统一转 8-bit 单声道
+├── kernel/mp3.cpp         minimp3 封装（含 freestanding 的 memcpy/memset/memmove）
+├── kernel/third_party/    minimp3.h（CC0）
 ├── kernel/jaj.cpp         .jaj 加载器 + 给用户程序的 API 表
 ├── kernel/main.cpp        命令表、行编辑、全部 shell 命令
 ├── kernel/kernel.ld       内核链接到 0x10000
 ├── include/*.hpp          各模块头文件；include/jaj.h 是给用户程序用的 ABI
 ├── user/hello.c           示例程序 → 构建成 HELLO.JAJ
 ├── user/count.c           示例程序：sleep + 轮询按键 → COUNT.JAJ
-├── rootfs/                会被打进 FAT12 分区的文件（README.TXT / WELCOME.MSG / DEMO.JSH）
+├── rootfs/                会被打进 FAT12 主盘分区的文件（含 SOUND.WAV / TONE.MP3 音频测试素材）
+├── floppy/                会被打进 novaos.flp 的文件（FLOP.TXT）
+├── cdrom/                 会被打进 novaos.iso 的文件（CDTEST.TXT）
+├── tools/genfont.py       用 PIL 把 TTF 烤成 8×16 点阵 → include/font8x16.hpp
+├── tools/shim/            freestanding 用的 stdlib.h / string.h 垫片（给 minimp3）
 ├── tools/build.py         一键构建：汇编 → 编译内核 → 编译 .jaj → 造 FAT12 → 拼镜像 → QCOW2
 ├── tools/run-qemu.sh      本地 QEMU 启动脚本
 └── docs/                  截图
@@ -69,6 +106,13 @@ LBA 2048 .. 6143 FAT12 分区（2 MiB）：1 个保留扇区 + 2 份 FAT（各 1
 LBA 6144 ..      空（镜像总共 8 MiB）
 ```
 
+另外两个副盘由同一条构建命令生成：
+
+```
+novaos.flp   1.44 MB superfloppy：BPB 直接在 LBA 0，没有 MBR（FAT12，media 0xF0，18 扇区/道）
+novaos.iso   ISO9660（interchange level 1，无 Joliet）：CDTEST.TXT，2048 字节/扇区
+```
+
 关键点：**引导代码不再硬编码分区位置**，内核启动后读 MBR 分区表拿到起始 LBA，
 所以分区挪位置只要构建脚本同步改就行。
 
@@ -80,7 +124,7 @@ FAT12 参数：512 B/扇区、1 扇区/簇、2 份 FAT、224 个根目录项、4
 只需要 `gcc / g++ / ld / objcopy`：
 
 ```bash
-python3 tools/build.py             # 生成 novaos.img + novaos.qcow2
+python3 tools/build.py             # 生成 novaos.img + novaos.qcow2 + novaos.flp + novaos.iso
 python3 tools/build.py --no-qcow2  # 只要 raw 镜像
 python3 tools/build.py --test      # 构建后无头启动，串口回放 ver/ls/cat
 QEMU_IMG=/path/to/qemu-img python3 tools/build.py
@@ -146,6 +190,16 @@ qemu-system-i386 -m 64 -drive file=novaos.img,format=raw,if=ide,index=0 -boot or
 | `sh <file.jsh>` | **运行命令脚本** |
 | `kbd` | **8042 状态、扫描码计数、扫描是否使能；没输入时提示「强制 PS/2」** |
 | `mouse` | **IRQ 次数、包数、像素坐标、按键状态、初始化结果** |
+| `gfx [on\|off\|info]` | **切图形 640×480×32 / 回文本模式 / 打印模式与帧缓冲地址** |
+| `demo` | **画 16 色调色条、文字、射线、方波、边框（验证绘制原语）** |
+| `font` | **铺一页 96 个 ASCII 字形（验证点阵字体）** |
+| `floppy` | **初始化 FDC、报告驱动器与 FAT12 superfloppy 挂载结果** |
+| `fls` / `fcat` / `fstat` | **列 / 打印 / 查看软盘上的文件** |
+| `cdprobe` | **四个 IDE 位置的 ATAPI 探测原始状态（排查光盘用）** |
+| `cdinfo` / `cdls` / `cdcat` | **ISO 卷信息 / 列根目录 / 按路径打印文件（支持 `DOCS/HELLO.TXT`）** |
+| `sound` | **SB16 是否就绪、DSP 版本、mixer 状态** |
+| `wav <file>` | **播放磁盘上的 PCM WAV** |
+| `mp3 <file>` | **用 minimp3 解码并播放 MP3（受 48 KiB 读缓冲限制，约 3–5 秒素材）** |
 | `reboot` / `poweroff` | 重启 / 关机 |
 | `fault` | 故意除零，演示异常现场 |
 
@@ -249,9 +303,53 @@ shell 等待按键的循环里还有 `mouse.poll()` 轮询兜底，防止某些�
 6. **引导扇区再也长不大**：`.text` 358 字节 + 64 字节分区表后只剩 90 字节余量，
    `boot.ld` 里 `ASSERT(SIZEOF(.text) <= 446)` 超界时直接构建失败。
 
-## 10. 下一步（0.3 候选）
+## 9.1 v0.3 踩的新坑
 
-- VGA 模式 13h（320×200×256）或 VBE 线性帧缓冲，鼠标指针换成真正的像素绘制
+1. **BIOS `int 10h` 真的不要碰**：unreal mode 跳板 + 16 位 stub 写了两版，`movw $imm,%ds` 非法、
+   `ljmp $0x10` 用了数据段选择子（内核代码段是 `0x08`）、unreal 模式下 BIOS 段基址缓存成 4 GB 出现
+   一串 `0xD88E01D0` 之类的地址、16 位 stub 放 `0x10000` 链接地址偏移越界、EBDA 与栈重叠……
+   最后稳定死在 `int 10h` 内部三重故障。**改用 dispi 端口直接切模式，一次成功**。
+2. **软驱不能等结果相**：`RECALIBRATE` 之后直接读结果 FIFO 永远超时（它根本不产生结果字节），
+   必须发 `SENSE INTERRUPT` 取 ST0/PCN；ST0 判断也别用 `0xD0` 掩码去比，看 `(st0 & 0xC0) != 0 || !(st0 & 0x20)`。
+3. **ATAPI 的 signature 靠不住**：QEMU 的 `ide-cd` 在 `0x14/0xEB` 那组寄存器上根本不报 ATAPI 签名，
+   唯一可靠判据是 `IDENTIFY PACKET (0xA1)` 会不会被拒。另外 `PACKET` 命令前必须把 `devsel`
+   设成实际设备（别按端口号猜 master/slave）。
+4. **ISO 名字别乱删点**：把目录记录里所有 `.` 都删掉会把 `CDTEST.TXT` 变成 `CDTESTTXT`，
+   只删末尾那一个；目录扫描要拿“命中项的 LBA != 0”当哨兵，否则永远命中第一扇区。
+5. **minimp3 在 freestanding 下的两个小事**：它 `#include <stdlib.h>/<string.h>`，
+   而 32 位 multilib 的 libstdc++ 头没装，于是给 `tools/shim/` 塞了两个最小垫片，
+   并在 `mp3.cpp` 里自己实现 `memcpy/memset/memmove/memcmp`；另外 **不要用 64 位除法**（会拉 `__udivdi3`，
+   而环境里没有 32 位 libgcc），`sound.cpp` 的毫秒估算改成了 32 位算。
+6. **`.S` 和 `.cpp` 同名会互相覆盖**：`vbe.S` 与 `vbe.cpp` 都输出 `build/vbe.o`，
+   现在汇编产物统一叫 `*.asm.o`；改完汇编/加新模块记得 `rm -rf build`，否则残留 `.o` 会 `multiple definition`。
+
+## 9.2 v0.3 的驱动细节
+
+**图形**：`vbe.cpp` 扫 PCI 找 class `0x030000`，从 BAR0 取帧缓冲（QEMU 上是 `0xFD000000`），
+然后只跟 dispi 的索引端口打交道：`1 = XRES`、`2 = YRES`、`3 = BPP`、`4 = ENABLE`、
+`6 = VIRT_WIDTH`、`7 = VIRT_HEIGHT`，写 `ENABLE=0x41` 进 LFB、写 `0x00` 退回 VGA 文本。
+`Gfx` 只做最笨的事：一个 `uint32_t*` + pitch，`pixel(x,y)` 直接算地址；字体是
+`tools/genfont.py` 用 PIL 把 DejaVuSansMono 烤成 8×16 位图（`size=13`，16 号在 8 像素宽会被裁字）。
+控制台在图形模式下按 16 像素行搬移滚动，`sync_cursor()` 直接返回（图形模式没有硬件光标）。
+
+**软盘**：8272/82077 的寄存器：DOR `0x3F2`、MSR `0x3F4`、FIFO `0x3F5`、CCR `0x3F7`。
+复位 → 4 次 `SENSE INTERRUPT` → `CCR=0x00`（500 kbps）→ `SPECIFY(0x03, 0xDF, 0x02)` →
+`RECALIBRATE(0x07)` + `SENSE INTERRUPT` → DOR 开马达和 DMA → `READ DATA (0xE6)`。
+CHS 由 LBA 换算（18 扇区/道），DMA 用 ch2，bounce 缓冲固定在物理 `0x80000`（一个 18 扇区的传输
+`0x2400` 字节，不跨 64 KiB 边界）。软盘是 superfloppy，`mount(&floppySectors, false)`。
+
+**光盘**：四个 IDE 位置 `0x1F0/0x170 × 0xA0/0xB0` 全试一遍，`IDENTIFY PACKET` 通过才算有 ATAPI；
+读数据用 `PACKET(0xA0)` + CDB `READ(12) (0xA8)`，一次 2048 字节，PIO 轮询 DRQ。
+`SectorDevice` 把 2048 字节扇区包成 512 字节视图给 FAT/ISO 层复用。
+
+**声卡**：SB16 的 reset 口 `0x226` 写 1 再写 0，然后读 `0x22E` 等 `0xAA`；mixer 在 `0x224/0x225`
+（`0x80/0x81` 读版本，实测 `0x22`）；播放路径是 DMA ch1 + `0x14` 单周期 8-bit +
+`0x41` 设采样率。每个 chunk 32 KiB，播完再 unmask/mask 下一块，
+因而不需要 IRQ5 中断处理也能连续出声（代价是 chunk 之间有极小的间隙）。
+
+## 10. 下一步（0.4 候选）
+
+- **MP4 播放器**（0.3 明确推迟）：H.264 解码 + 音频轨 + YUV420→RGB 缩放
 - FAT12 写入（新建/删除/覆盖），`rootfs` 支持子目录
 - 用户态：TSS + ring 3 + `int 0x80`，`.jaj` 程序跑在 ring 3，崩溃只杀进程不杀内核
 - 分页 + 简单堆（slab）
@@ -262,7 +360,10 @@ shell 等待按键的循环里还有 `mouse.poll()` 轮询兜底，防止某些�
 - 无分页、无多核、无 ACPI 解析；`poweroff` 依赖 QEMU/Bochs 的 ACPI 端口
 - FAT12 只读、只有根目录 8.3 名字（不支持长文件名/子目录）
 - `.jaj` 程序跑在内核态（ring 0），没有内存保护
-- 只支持 VGA 文本和 ASCII，没有中文字库
+- 图形只有 640×480×32 一种模式，没有双缓冲（画大图时能看见撕裂）
+- MP3 一次只能读 48 KiB 进内存（约 3–5 秒），没有流式解码；MP4 未实现
+- 没有 IRQ5/DMA 完成中断，声音按 chunk 阻塞播放
+- 只支持 VGA 文本/ASCII 和 8×16 点阵的 ASCII 字形，没有中文字库（图形模式下中文仍是空白）
 - 只在 QEMU（SeaBIOS）上实测通过
 
 ---

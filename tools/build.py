@@ -26,6 +26,8 @@ BUILD = os.path.join(ROOT, "build")
 STAGE = os.path.join(BUILD, "rootfs")
 IMAGE = os.path.join(ROOT, "novaos.img")
 QCOW2_IMAGE = os.path.join(ROOT, "novaos.qcow2")
+FLOPPY_IMAGE = os.path.join(ROOT, "novaos.flp")
+CD_IMAGE = os.path.join(ROOT, "novaos.iso")
 
 KERNEL_SECTORS = 200              # 200 * 512 = 100 KiB reserved for the kernel
 IMAGE_BYTES = 8 * 1024 * 1024     # 8 MiB raw disk
@@ -43,7 +45,8 @@ FAT_MEDIA = 0xF0
 CFLAGS = [
     "-m32", "-std=c++17", "-ffreestanding", "-fno-exceptions", "-fno-rtti",
     "-fno-pic", "-fno-stack-protector", "-fno-asynchronous-unwind-tables",
-    "-Os", "-Wall", "-Wextra", "-Wno-unused-parameter", "-I", os.path.join(ROOT, "include"),
+    "-Os", "-Wall", "-Wextra", "-Wno-unused-parameter",
+    "-I", os.path.join(ROOT, "tools", "shim"), "-I", os.path.join(ROOT, "include"),
 ]
 
 USER_CFLAGS = [
@@ -96,19 +99,26 @@ def fat_date_time(mtime):
     return date, tm
 
 
-def build_fat12(files, total_sectors=PART_SECTORS):
-    """files: list of (name, bytes, mtime). Returns the partition image."""
-    root_secs = (FAT_ROOT_ENTRIES * 32 + SECTOR - 1) // SECTOR
+def to_iso(name):
+    base, ext = to_83(name)
+    return base + "." + ext if ext else base
+
+
+def build_fat12(files, total_sectors=PART_SECTORS, spc=FAT_SPC, media=FAT_MEDIA,
+                reserved=FAT_RESERVED, fat_count=FAT_COUNT, root_entries=FAT_ROOT_ENTRIES,
+                spt=63, heads=255, hidden=PART_LBA, label=b"NOVAOS     "):
+    """files: list of (name, bytes, mtime). Returns the filesystem image."""
+    root_secs = (root_entries * 32 + SECTOR - 1) // SECTOR
 
     fat_secs = 1
     for _ in range(8):
-        data_secs = total_sectors - FAT_RESERVED - FAT_COUNT * fat_secs - root_secs
-        clusters = data_secs // FAT_SPC
+        data_secs = total_sectors - reserved - fat_count * fat_secs - root_secs
+        clusters = data_secs // spc
         new_fat = fat_size_sectors(clusters)
         if new_fat == fat_secs:
             break
         fat_secs = new_fat
-    clusters = (total_sectors - FAT_RESERVED - FAT_COUNT * fat_secs - root_secs) // FAT_SPC
+    clusters = (total_sectors - reserved - fat_count * fat_secs - root_secs) // spc
     if clusters > 4084:
         raise ValueError(f"{clusters} clusters exceeds the FAT12 limit (4084)")
 
@@ -123,7 +133,7 @@ def build_fat12(files, total_sectors=PART_SECTORS):
             fat[off] = value & 0xFF
             fat[off + 1] = (fat[off + 1] & 0xF0) | ((value >> 8) & 0x00F)
 
-    set_entry(0, 0xF00 | FAT_MEDIA)
+    set_entry(0, 0xF00 | media)
     set_entry(1, 0xFFF)
 
     # --- data region + directory entries --------------------------------
@@ -139,7 +149,7 @@ def build_fat12(files, total_sectors=PART_SECTORS):
             raise ValueError(f"duplicate 8.3 name after conversion: {base}.{ext}")
         used_names.add(key)
 
-        nclusters = max(1, (len(content) + FAT_SPC * SECTOR - 1) // (FAT_SPC * SECTOR))
+        nclusters = max(1, (len(content) + spc * SECTOR - 1) // (spc * SECTOR))
         start = next_cluster
         for i in range(nclusters):
             cur = start + i
@@ -148,7 +158,7 @@ def build_fat12(files, total_sectors=PART_SECTORS):
         if next_cluster - 2 > clusters:
             raise ValueError(f"partition full while adding {name}")
 
-        chunk = content + b"\0" * (nclusters * FAT_SPC * SECTOR - len(content))
+        chunk = content + b"\0" * (nclusters * spc * SECTOR - len(content))
         data += chunk
 
         date, tm = fat_date_time(mtime)
@@ -167,26 +177,26 @@ def build_fat12(files, total_sectors=PART_SECTORS):
     bpb[0:3] = b"\xEB\x3C\x90"
     bpb[3:11] = b"NOVAOS  "
     struct.pack_into("<H", bpb, 11, SECTOR)
-    bpb[13] = FAT_SPC
-    struct.pack_into("<H", bpb, 14, FAT_RESERVED)
-    bpb[16] = FAT_COUNT
-    struct.pack_into("<H", bpb, 17, FAT_ROOT_ENTRIES)
+    bpb[13] = spc
+    struct.pack_into("<H", bpb, 14, reserved)
+    bpb[16] = fat_count
+    struct.pack_into("<H", bpb, 17, root_entries)
     struct.pack_into("<H", bpb, 19, total_sectors)
-    bpb[21] = FAT_MEDIA
+    bpb[21] = media
     struct.pack_into("<H", bpb, 22, fat_secs)
-    struct.pack_into("<H", bpb, 24, 63)        # sectors per track
-    struct.pack_into("<H", bpb, 26, 255)       # heads
-    struct.pack_into("<I", bpb, 28, PART_LBA)  # hidden sectors
+    struct.pack_into("<H", bpb, 24, spt)         # sectors per track
+    struct.pack_into("<H", bpb, 26, heads)       # heads
+    struct.pack_into("<I", bpb, 28, hidden)      # hidden sectors
     bpb[36] = 0x80                             # drive number
     bpb[38] = 0x29                             # extended boot signature
     struct.pack_into("<I", bpb, 39, 0x12345678)
-    bpb[43:54] = b"NOVAOS     "
+    bpb[43:54] = label
     bpb[54:62] = b"FAT12   "
     bpb[510:512] = b"\x55\xAA"
 
     image = bytearray()
     image += bpb
-    image += fat * FAT_COUNT
+    image += fat * fat_count
     image += entries.ljust(root_secs * SECTOR, b"\0")
     image += data
     pad_to = total_sectors * SECTOR
@@ -298,7 +308,7 @@ def build(args):
     # --- kernel sources ---------------------------------------------
     for name in ("entry.S", "irq.S"):
         src = os.path.join(ROOT, "kernel", name)
-        obj = os.path.join(BUILD, name.replace(".S", ".o"))
+        obj = os.path.join(BUILD, name.replace(".S", ".asm.o"))
         run(["gcc", "-m32", "-c", src, "-o", obj])
         objs.append(obj)
 
@@ -359,6 +369,39 @@ def build(args):
         f.write(head)
         f.write(b"\0" * (PART_LBA * SECTOR - len(head)))
         f.write(tail)
+    # --- floppy image (1.44 MB superfloppy with its own BPB) ------------
+    floppy_dir = os.path.join(ROOT, "floppy")
+    ffl = []
+    if os.path.isdir(floppy_dir):
+        for name in sorted(os.listdir(floppy_dir)):
+            path = os.path.join(floppy_dir, name)
+            if os.path.isfile(path):
+                ffl.append((name, open(path, "rb").read(), os.path.getmtime(path)))
+    fimg, _, _ = build_fat12(ffl, total_sectors=2880, spc=1, media=0xF0, reserved=1,
+                             fat_count=2, root_entries=224, spt=18, heads=2, hidden=0,
+                             label=b"NOVAOSFLOPY")
+    with open(FLOPPY_IMAGE, "wb") as f:
+        f.write(fimg)
+    print(f"  floppy  : {FLOPPY_IMAGE} ({len(ffl)} files)")
+
+    # --- CD image (ISO 9660, read through ATAPI) -----------------------
+    cd_dir = os.path.join(ROOT, "cdrom")
+    if os.path.isdir(cd_dir):
+        try:
+            import pycdlib
+            isoimg = pycdlib.PyCdlib()
+            isoimg.new(interchange_level=1, joliet=False)
+            for name in sorted(os.listdir(cd_dir)):
+                path = os.path.join(cd_dir, name)
+                if not os.path.isfile(path):
+                    continue
+                isoimg.add_file(path, iso_path="/" + to_iso(name))
+            isoimg.write(CD_IMAGE)
+            isoimg.close()
+            print(f"  cdrom   : {CD_IMAGE}")
+        except Exception as exc:                      # noqa: BLE001
+            print(f"  cdrom ISO skipped: {exc}")
+
     print(f"  boot    : {boot_size} bytes, kernel: {ksize} bytes")
     print(f"  image   : {IMAGE} ({os.path.getsize(IMAGE)} bytes)")
 

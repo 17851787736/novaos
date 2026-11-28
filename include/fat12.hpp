@@ -1,5 +1,6 @@
 #pragma once
 #include <stdint.h>
+#include "sector.hpp"
 
 namespace nova {
 
@@ -17,7 +18,9 @@ struct FatEntry {
  * the rootfs/ directory. */
 class Fat12 {
 public:
-    bool mount();
+    /* dev = nullptr means the ATA disk with an MBR partition table;
+     * use_mbr = false mounts a superfloppy (BPB in sector 0). */
+    bool mount(const SectorDevice* dev = nullptr, bool use_mbr = true);
     bool list(FatEntry* out, int max, int* count);
     bool stat(const char* name, FatEntry* out);
     bool read_file(const char* name, void* dst, uint32_t max, uint32_t* size);
@@ -25,6 +28,7 @@ public:
 
     uint32_t part_lba() const { return part_lba_; }
     uint32_t total_sectors() const { return total_sec_; }
+    const char* device_name() const { return dev_ ? dev_->name : "none"; }
     uint32_t cluster_count() const { return clusters_; }
     uint8_t sectors_per_cluster() const { return spc_; }
     uint8_t fat_sectors() const { return fat_secs_; }
@@ -39,6 +43,8 @@ private:
     uint8_t spc_ = 0, num_fats_ = 0, fat_secs_ = 0;
     uint16_t root_entries_ = 0;
     bool mounted_ = false;
+    const SectorDevice* dev_ = nullptr;
+    uint32_t total_dev_sectors_ = 0;
     char error_[48] = "not mounted";
 
     uint16_t next_cluster(uint16_t cluster) const;

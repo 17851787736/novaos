@@ -1,0 +1,3 @@
+Hello from the NovaOS floppy disk.
+This text lives on a real 1.44 MB FAT12 volume,
+read through the 82077 floppy controller and ISA DMA.

@@ -1,5 +1,7 @@
 #include "fat12.hpp"
 #include "ata.hpp"
+#include "floppy.hpp"
+#include "cdrom.hpp"
 #include "kstd.hpp"
 
 namespace nova {
@@ -64,18 +66,31 @@ uint16_t Fat12::next_cluster(uint16_t cluster) const {
     return (cluster & 1) ? (uint16_t)(value >> 4) : (uint16_t)(value & 0x0FFF);
 }
 
-bool Fat12::mount() {
+bool Fat12::mount(const SectorDevice* dev, bool use_mbr) {
     mounted_ = false;
     kstd::copy(error_, "not mounted", sizeof(error_));
-    if (!ata.init()) {
-        kstd::copy(error_, ata.last_error(), sizeof(error_));
-        return false;
+    dev_ = dev ? dev : &ataSectors;
+    if (dev_ == &ataSectors) {
+        if (!ata.init()) {
+            kstd::copy(error_, ata.last_error(), sizeof(error_));
+            return false;
+        }
+    } else if (dev_ == &floppySectors) {
+        if (!floppy.init()) {
+            kstd::copy(error_, floppy.last_error(), sizeof(error_));
+            return false;
+        }
+    } else if (dev_ == &cdromSectors) {
+        if (!cdrom.init()) {
+            kstd::copy(error_, cdrom.last_error(), sizeof(error_));
+            return false;
+        }
     }
 
     /* Sector 0 is our own MBR: look for a FAT12 partition entry. */
     uint8_t mbr[512] = {};
-    if (!ata.read(0, 1, mbr)) {
-        kstd::copy(error_, ata.last_error(), sizeof(error_));
+    if (!dev_->read(0, 1, mbr)) {
+        kstd::copy(error_, "sector 0 read failed", sizeof(error_));
         return false;
     }
     uint32_t start = 0;
@@ -89,14 +104,14 @@ bool Fat12::mount() {
             break;
         }
     }
-    if (start == 0) {
+    if (start == 0 && use_mbr) {
         kstd::copy(error_, "no FAT12 partition in MBR", sizeof(error_));
         return false;
     }
 
     uint8_t bpb[512] = {};
-    if (!ata.read(start, 1, bpb)) {
-        kstd::copy(error_, ata.last_error(), sizeof(error_));
+    if (!dev_->read(start, 1, bpb)) {
+        kstd::copy(error_, "boot sector read failed", sizeof(error_));
         return false;
     }
     if (rd16(bpb + 11) != 512) {
@@ -125,8 +140,8 @@ bool Fat12::mount() {
         kstd::copy(error_, "FAT too big for buffer", sizeof(error_));
         return false;
     }
-    if (!ata.read(fat_lba_, fat_secs_, fat_)) {
-        kstd::copy(error_, ata.last_error(), sizeof(error_));
+    if (!dev_->read(fat_lba_, fat_secs_, fat_)) {
+        kstd::copy(error_, "FAT read failed", sizeof(error_));
         return false;
     }
 
@@ -140,8 +155,8 @@ bool Fat12::list(FatEntry* out, int max, int* count) {
     int found = 0;
     uint8_t sector[512];
     for (uint32_t s = 0; s < root_secs_ && found < max; ++s) {
-        if (!ata.read(root_lba_ + s, 1, sector)) {
-            kstd::copy(error_, ata.last_error(), sizeof(error_));
+        if (!dev_->read(root_lba_ + s, 1, sector)) {
+            kstd::copy(error_, "root directory read failed", sizeof(error_));
             return false;
         }
         for (int i = 0; i < 16 && found < max; ++i) {
@@ -159,8 +174,8 @@ bool Fat12::stat(const char* name, FatEntry* out) {
     if (!mounted_) return false;
     uint8_t sector[512];
     for (uint32_t s = 0; s < root_secs_; ++s) {
-        if (!ata.read(root_lba_ + s, 1, sector)) {
-            kstd::copy(error_, ata.last_error(), sizeof(error_));
+        if (!dev_->read(root_lba_ + s, 1, sector)) {
+            kstd::copy(error_, "root directory read failed", sizeof(error_));
             return false;
         }
         for (int i = 0; i < 16; ++i) {
@@ -196,8 +211,8 @@ bool Fat12::read_file(const char* name, void* dst, uint32_t max, uint32_t* size)
         if (want > (uint32_t)spc_ * 512) want = (uint32_t)spc_ * 512;
         uint8_t sectors_needed = (uint8_t)((want + 511) / 512);
         if (sectors_needed == 0) break;
-        if (!ata.read(lba, sectors_needed, out + done)) {
-            kstd::copy(error_, ata.last_error(), sizeof(error_));
+        if (!dev_->read(lba, (uint8_t)sectors_needed, (uint8_t*)out + done)) {
+            kstd::copy(error_, "file read failed", sizeof(error_));
             return false;
         }
         done += want;

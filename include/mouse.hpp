@@ -30,7 +30,7 @@ public:
 
 private:
     static const int kWidth = 640;
-    static const int kHeight = 400;
+    static const int kHeight = 480;      /* framebuffer height; text mode clamps */
 
     MouseState state_ = {kWidth / 2, kHeight / 2, false, false, false};
     uint8_t packet_[3] = {};
@@ -42,6 +42,12 @@ private:
 
     int cursor_col_ = -1, cursor_row_ = -1;
     uint16_t saved_cell_ = 0;
+
+    /* graphics-mode pointer: 8x12 arrow, saved background kept around */
+    static const int kPtrW = 8, kPtrH = 12;
+    uint32_t saved_pixels_[kPtrW * kPtrH] = {};
+    int ptr_x_ = -1, ptr_y_ = -1;
+    bool ptr_valid_ = false;
 
     void process(uint8_t byte);
     void draw();

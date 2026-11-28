@@ -1,0 +1,2 @@
+CD-ROM test file
+ISO 9660, read with ATAPI READ(12).
