@@ -1,6 +1,7 @@
 #include "vbe.hpp"
 #include "hw.hpp"
 #include "kstd.hpp"
+#include "font8x16.hpp"
 
 namespace nova {
 
@@ -120,11 +121,92 @@ bool vbe_init() {
     return true;
 }
 
+
+/* Full restore of the legacy 80x25 text mode.  Just clearing the dispi
+ * "linear framebuffer" bit is not enough: the VGA plane/CRTC state stays in
+ * whatever the VBE mode left behind, so 0xB8000 becomes unreadable (reads
+ * come back 0xFFFF and the screen keeps the stale bitmap).  Re-program the
+ * five standard groups instead. */
+namespace {
+
+void crtc(uint8_t i, uint8_t v) { hw::outb(0x3D4, i); hw::outb(0x3D5, v); }
+void seq(uint8_t i, uint8_t v)  { hw::outb(0x3C4, i); hw::outb(0x3C5, v); }
+void gfxr(uint8_t i, uint8_t v) { hw::outb(0x3CE, i); hw::outb(0x3CF, v); }
+void attr(uint8_t i, uint8_t v) { (void)hw::inb(0x3DA); hw::outb(0x3C0, i); hw::outb(0x3C0, v); }
+
+/* The VBE mode switch also leaves the character generator (plane 2) in
+ * whatever the graphics mode last put there, which renders every cell as a
+ * stripe.  Re-upload the 8x16 ASCII font. */
+void vga_font_reload() {
+    seq(0x00, 0x01);            /* reset */
+    seq(0x04, 0x06);            /* extended memory, font writes need plane 2 */
+    seq(0x02, 0x04);            /* map mask: plane 2 only */
+    gfxr(0x04, 0x02);           /* read plane select: plane 2 */
+    gfxr(0x05, 0x00);           /* shift/rotate off */
+    gfxr(0x06, 0x00);           /* A0000 window, no odd/even */
+
+    volatile uint8_t* dst = reinterpret_cast<uint8_t*>(0xA0000);
+    for (unsigned c = 0; c < 256; ++c) {
+        for (unsigned row = 0; row < 32; ++row) {
+            uint8_t bits = 0;
+            if (c >= 32 && c < 128 && row < 16)
+                bits = kFont8x16[c - 32][row];
+            dst[c * 32 + row] = bits;
+        }
+    }
+
+    seq(0x02, 0x03);            /* planes 0/1: text + attribute */
+    gfxr(0x04, 0x00);
+    gfxr(0x05, 0x10);
+    gfxr(0x06, 0x0E);
+    seq(0x04, 0x02);
+    seq(0x00, 0x03);
+}
+
+void vga_text_mode() {
+    /* sequencer: synchronous reset, 8-dot chars, plane mask, memory mode */
+    seq(0x00, 0x01);
+    seq(0x01, 0x00);
+    seq(0x02, 0x03);
+    seq(0x03, 0x00);
+    seq(0x04, 0x02);
+
+    /* unlock CRTC (CR11 bit 7), then the classic mode-3 timing set */
+    crtc(0x11, 0x0E);
+    crtc(0x00, 0x5F); crtc(0x01, 0x4F); crtc(0x02, 0x50); crtc(0x03, 0x82);
+    crtc(0x04, 0x55); crtc(0x05, 0x81); crtc(0x06, 0xBF); crtc(0x07, 0x1F);
+    crtc(0x08, 0x00); crtc(0x09, 0x4F); crtc(0x0A, 0x0D); crtc(0x0B, 0x0E);
+    crtc(0x0C, 0x00); crtc(0x0D, 0x00); crtc(0x0E, 0x00); crtc(0x0F, 0x00);
+    crtc(0x10, 0x9C); crtc(0x11, 0x8E); crtc(0x12, 0x8F); crtc(0x13, 0x28);
+    crtc(0x14, 0x1F); crtc(0x15, 0x96); crtc(0x16, 0xB9); crtc(0x17, 0xA3);
+
+    /* graphics controller: text mode, B8000 window, odd/even */
+    gfxr(0x00, 0x00); gfxr(0x01, 0x00); gfxr(0x02, 0x00); gfxr(0x03, 0x00);
+    gfxr(0x04, 0x00); gfxr(0x05, 0x10); gfxr(0x06, 0x0E); gfxr(0x08, 0xFF);
+
+    /* attribute controller: standard palette + video on */
+    /* standard EGA palette, in 6-bit DAC values (plain 0..15 would come out
+     * half-bright, which made the restored console look washed out) */
+    static const uint8_t kPal[16] = {0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x14, 0x07,
+                                     0x38, 0x39, 0x3A, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F};
+    for (uint8_t i = 0; i < 16; ++i) attr(i, kPal[i]);
+    attr(0x10, 0x0C);
+    attr(0x11, 0x00);
+    attr(0x12, 0x0F);
+    attr(0x13, 0x08);
+    attr(0x20, 0x00);
+
+    seq(0x00, 0x03);          /* release the reset */
+    vga_font_reload();
+}
+}  // namespace
+
 bool vbe_set_mode(uint16_t mode) {
     if (!g_info.available) return false;
 
     if (mode == 0x03) {                      /* back to VGA text */
         dispi_write(kIdxEnable, kEnableDisabled);
+        vga_text_mode();
         return true;
     }
     if (mode != kModeDispi640x480x32) return false;

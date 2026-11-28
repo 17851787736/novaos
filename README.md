@@ -512,6 +512,25 @@ FAT12、JAFS 全部走这一层，所以镜像塞在哪个控制器上都能挂�
 
 QEMU 里用 monitor 连续注入 80 次 `mouse_move`（文本模式）与图形模式 `demo` 下的箭头，均无残留。
 
+## 9.049 `gfx on` 之后只剩两行
+
+现象：文本模式下 `gfx on`，屏幕瞬间全黑，只剩 `gfx: mode 0xf01 ...` 和提示符；再 `gfx off`
+也不回不到原来的画面。三个独立 bug 叠在一起：
+
+1. **VBE 切模式会毁掉 0xB8000**。切完再去读文本缓冲，读回来是一片 `0xFFFF`（ch/attr 都是 0xFF），
+   拿它重绘就是整屏刷白。改成在 `vbe_set_mode()` **之前**把 80×25 的 cell 快照到
+   `g_text_snapshot`，切完用 `Console::replay_text_buffer(cells, rows)` 画到帧缓冲。
+2. **返回文本模式不能只关 dispi**。`kEnableDisabled` 只是关掉线性帧缓冲，CRTC/定序器/属性控制器
+   还停在 VBE 那一套，0xB8000 读出来还是 `0xFFFF`，字形发生器（plane 2）里也是图形模式的残留，
+   于是整屏变成竖条纹。现在 `vbe_set_mode(0x03)` 会重编程五组寄存器（SR/CRTC/GC/AC 标准 mode-3 值 +
+   EGA 六位调色板），再把 8×16 ASCII 点阵重新写回 plane 2，最后 `blit_text()` 把快照贴回 0xB8000。
+3. **栈顶压着 .bss**。v0.5 的静态数组把 `.bss` 顶到 `0xA4000`，而内核栈原来在 `0x90000` 往下长——
+   `g_info`（VBE 信息）正好被栈啃掉，`gfx info` 打出 `vendor ?? / video 5457473 KiB`。
+   栈改到 `0x00200000`（2 MiB），`.bss` 与栈彻底分开。
+
+验证：`gfx on → demo → gfx off` 连打三轮，画面每次都能完整回来；文本模式与图形模式各注入 40 次
+`mouse_move` 无残留。
+
 ## 9.1 v0.3 踩的新坑
 
 1. **BIOS `int 10h` 真的不要碰**：unreal mode 跳板 + 16 位 stub 写了两版，`movw $imm,%ds` 非法、

@@ -40,6 +40,13 @@ public:
      * this only re-initialises the drawing surface. */
     void use_gfx(bool on);
 
+    /* Re-draw the 80x25 VGA text buffer into the framebuffer, so switching to
+     * graphics leaves the screen readable instead of blank. */
+    void replay_text_buffer(const uint16_t* cells, unsigned src_rows);
+    /* Put a saved text-mode screen back into 0xB8000 (used when coming out of
+     * graphics mode) and leave the cursor on a fresh line. */
+    void blit_text(const uint16_t* cells, unsigned src_rows);
+
     /* Called before every character so an overlay (the mouse pointer) puts
      * back what it was hiding. */
     using OverlayErase = void (*)();

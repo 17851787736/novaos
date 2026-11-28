@@ -157,6 +157,40 @@ void Console::put_wide(uint32_t cp) {
     sync_cursor();
 }
 
+void Console::replay_text_buffer(const uint16_t* cells, unsigned src_rows) {
+    if (!gfx_ || !cells) return;
+    unsigned rows = src_rows < rows_ ? src_rows : rows_;
+    for (unsigned y = 0; y < rows; ++y)
+        for (unsigned x = 0; x < WIDTH; ++x) {
+            uint16_t cell = cells[y * WIDTH + x];
+            char ch = (char)(cell & 0xFF);
+            uint8_t attr = (uint8_t)(cell >> 8);
+            if (!ch) ch = ' ';
+            plot(y, x, ch, attr);
+        }
+    row_ = rows;
+    if (row_ >= rows_) row_ = rows_ - 1;
+    col_ = 0;
+    sync_cursor();
+}
+
+void Console::blit_text(const uint16_t* cells, unsigned src_rows) {
+    if (!cells || gfx_) return;
+    unsigned rows = src_rows < rows_ ? src_rows : rows_;
+    uint16_t* dst = reinterpret_cast<uint16_t*>(0xB8000);
+    unsigned last = 0;
+    for (unsigned y = 0; y < rows; ++y) {
+        for (unsigned x = 0; x < WIDTH; ++x) {
+            uint16_t cell = cells[y * WIDTH + x];
+            dst[y * WIDTH + x] = cell;
+            if ((cell & 0xFF) && (cell & 0xFF) != ' ') last = y;
+        }
+    }
+    row_ = last + 1 < rows_ ? last + 1 : rows_ - 1;
+    col_ = 0;
+    sync_cursor();
+}
+
 void Console::write(const char* s) {
     write_utf8(s, (unsigned)kstd::strlen(s));
 }

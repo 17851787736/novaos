@@ -421,7 +421,7 @@ void cmd_mem(int, char**) {
     con.write_hex(heap_end);
     con << "  (" << (kHeapSize / 1024) << " KiB, bump allocator)\n";
     con << "heap used: " << g_heap_used << " bytes\n";
-    con << "stack    : 0x00090000 (grows down)\n";
+    con << "stack    : 0x00200000 (grows down)\n";
     con << "vga      : 0x000B8000 (" << Console::WIDTH << "x" << Console::HEIGHT << " cells)\n";
 }
 
@@ -960,11 +960,18 @@ void cmd_kbd(int, char**) {
 /* ---------------------------------------------------------------- */
 /* graphics                                                          */
 /* ---------------------------------------------------------------- */
+/* The VBE mode set clobbers the text buffer, so take a copy before switching. */
+static uint16_t g_text_snapshot[80 * 25];
+
 bool enter_gfx() {
     const VbeInfo& info = vbe_info();
     if (!info.available || info.mode == 0) {
         con << "gfx: no VBE mode 640x480x32 with a linear framebuffer\n";
         return false;
+    }
+    {
+        const uint16_t* vga = reinterpret_cast<const uint16_t*>(0xB8000);
+        for (int i = 0; i < 80 * 25; ++i) g_text_snapshot[i] = vga[i];
     }
     if (!vbe_set_mode(info.mode)) {
         con << "gfx: BIOS refused mode 0x";
@@ -979,6 +986,9 @@ bool enter_gfx() {
         con << "gfx: framebuffer init failed (bpp != 32?)\n";
         return false;
     }
+    /* the mode switch wiped the screen: paint the text we had back onto the
+     * framebuffer so the user still sees the banner and the prompt */
+    con.replay_text_buffer(g_text_snapshot, 25);
     con << "gfx: mode 0x";
     con.write_hex(info.mode);
     con << " " << gfx.mode().width << "x" << gfx.mode().height << "x" << (int)gfx.mode().bpp
@@ -989,9 +999,10 @@ bool enter_gfx() {
 }
 
 void leave_gfx() {
-    vbe_set_mode(0x03);
+    if (!vbe_set_mode(0x03)) { con << "gfx: could not restore VGA text mode\n"; return; }
     con.use_gfx(false);
-    con << "gfx: back to VGA text mode\n";
+    con.blit_text(g_text_snapshot, 25);
+    con << "gfx: back to VGA text mode (font reloaded)\n";
 }
 
 void cmd_gfx(int argc, char** argv) {
