@@ -231,14 +231,22 @@ void Mouse::draw() {
 
     restore();
     saved_cell_ = vga[row * 80 + col];
-    uint8_t attr = (uint8_t)((saved_cell_ >> 8) ^ 0x77);   /* invert colours */
-    vga[row * 80 + col] = (uint16_t)(0xDB | ((uint16_t)attr << 8));  /* full block */
+    /* Reverse video on the glyph that is already there.  We cannot use the
+     * 0xDB full-block character: the CJK font we load replaces the VGA glyph
+     * table, so 0xDB has no bitmap here and the "cursor" came out as a plain
+     * grey rectangle.  Swapping fg/bg keeps the character readable. */
+    uint8_t old_attr = (uint8_t)(saved_cell_ >> 8);
+    uint8_t attr = (uint8_t)(((old_attr & 0x0F) << 4) | (old_attr >> 4));
+    vga[row * 80 + col] = (uint16_t)((saved_cell_ & 0xFF) | ((uint16_t)attr << 8));
     cursor_col_ = col;
     cursor_row_ = row;
 }
 
 void Mouse::redraw() {
-    cursor_col_ = cursor_row_ = -1;
+    /* Do NOT forget where the cursor is: that made draw() "restore" a cell it
+     * never saved, capture the block glyph as the background, and leave a
+     * trail of grey blocks across the text screen.  draw() is idempotent when
+     * the position has not changed. */
     draw();
 }
 
