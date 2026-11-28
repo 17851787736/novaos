@@ -429,6 +429,12 @@ def build(args):
     # qemu-img likes to take a file lock, which some network filesystems do not
     # support, so the conversion happens in a temp dir and is then copied over.
     qemuimg = os.environ.get("QEMU_IMG") or shutil.which("qemu-img")
+    if not qemuimg:
+        # 同一目录里常常只有 qemu-system-i386，没有 qemu-img；别静默跳过，
+        # 否则旧的 qcow2 会一直留在磁盘上，看起来像"版本没更新"。
+        guess = os.path.join(os.path.dirname(os.environ.get("QEMU_BIN", "")), "qemu-img")
+        if os.environ.get("QEMU_BIN") and os.path.exists(guess):
+            qemuimg = guess
     if qemuimg and not args.no_qcow2:
         tmpdir = tempfile.mkdtemp(prefix="novaos-")
         try:
@@ -437,9 +443,11 @@ def build(args):
             shutil.copyfile(tmp, QCOW2_IMAGE)
             print(f"  qcow2   : {QCOW2_IMAGE} ({os.path.getsize(QCOW2_IMAGE)} bytes)")
         except Exception as exc:                      # noqa: BLE001
-            print(f"  qcow2 conversion skipped: {exc}")
+            print(f"  qcow2 **NOT updated** ({exc}) - the file on disk is stale")
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
+    elif not args.no_qcow2:
+        print("  qcow2 **NOT updated** (qemu-img not found) - the file on disk is stale")
 
 
 def test():
