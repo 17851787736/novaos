@@ -1,0 +1,5 @@
+JAFS superblock
+magic JAFS, version 1
+inode table at block 1 (96 inodes x 96 bytes)
+bitmap at block 19
+data starts at block 20

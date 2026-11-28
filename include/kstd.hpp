@@ -60,6 +60,28 @@ inline const char* hex_byte_buf(uint8_t v, char* buf) {
     return buf;
 }
 
+/* Display cells used by a UTF-8 string: ASCII 1, every other codepoint 2
+ * (the console draws CJK in 16x16 pixels over two cells). */
+inline unsigned display_width(const char* s) {
+    unsigned cells = 0;
+    while (*s) {
+        unsigned char c = (unsigned char)*s;
+        if (c < 0x80) { ++cells; ++s; }
+        else if ((c & 0xE0) == 0xC0) { cells += 2; s += 2; }
+        else if ((c & 0xF0) == 0xE0) { cells += 2; s += 3; }
+        else { cells += 2; s += 4; }
+    }
+    return cells;
+}
+
+inline uint32_t read_u32(const uint8_t* p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+inline void write_u32(uint8_t* p, uint32_t v) {
+    p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);
+}
+
 inline bool is_space(char c) { return c == ' ' || c == '\t'; }
 
 /* Parses decimal or 0x-prefixed hex. */

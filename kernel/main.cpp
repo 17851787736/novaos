@@ -18,6 +18,8 @@
 #include "sound.hpp"
 #include "wav.hpp"
 #include "mp3.hpp"
+#include "jafs.hpp"
+#include "i18n.hpp"
 #include "sector.hpp"
 #include "gfx.hpp"
 
@@ -43,6 +45,7 @@ struct Command {
     const char* name;
     const char* usage;
     const char* desc;
+    const char* desc_zh;
     CmdFn fn;
 };
 
@@ -84,50 +87,66 @@ void cmd_cdprobe(int argc, char** argv);
 void cmd_sound(int argc, char** argv);
 void cmd_wav(int argc, char** argv);
 void cmd_mp3(int argc, char** argv);
+void cmd_jinfo(int argc, char** argv);
+void cmd_jls(int argc, char** argv);
+void cmd_jstat(int argc, char** argv);
+void cmd_jcat(int argc, char** argv);
+void cmd_jwrite(int argc, char** argv);
+void cmd_jmkdir(int argc, char** argv);
+void cmd_jrm(int argc, char** argv);
+void cmd_lang(int argc, char** argv);
 void cmd_cdls(int argc, char** argv);
 void cmd_cdcat(int argc, char** argv);
 
 const Command kCommands[] = {
-    {"help",     "help",              "list all commands",              cmd_help},
-    {"clear",    "clear",             "clear the screen",               cmd_clear},
-    {"echo",     "echo <text>",       "print the given text",           cmd_echo},
-    {"ver",      "ver",               "kernel version and build info",   cmd_ver},
-    {"uptime",   "uptime",            "ticks and seconds since boot",    cmd_uptime},
-    {"mem",      "mem",               "kernel layout and heap usage",    cmd_mem},
-    {"cpu",      "cpu",               "CPUID vendor and brand string",   cmd_cpu},
-    {"dev",      "dev",               "devices this kernel drives",      cmd_dev},
-    {"date",     "date",              "read the CMOS real-time clock",   cmd_date},
-    {"color",    "color <0-15>",      "set the text color",              cmd_color},
-    {"history",  "history",           "show the command history",        cmd_history},
-    {"peek",     "peek <addr>",       "hex dump 64 bytes at an address", cmd_peek},
-    {"beep",     "beep [ms]",         "PC speaker beep",                 cmd_beep},
-    {"banner",   "banner",            "print the boot banner",           cmd_banner},
-    {"reboot",   "reboot",            "reboot the machine",              cmd_reboot},
-    {"poweroff", "poweroff",          "shut the machine down",           cmd_poweroff},
-    {"fault",    "fault",             "trigger a divide-by-zero panic",   cmd_fault},
-    {"ls",       "ls",                "list files on the FAT12 partition", cmd_ls},
-    {"cat",      "cat <file>",        "print a text file",               cmd_cat},
-    {"stat",     "stat <file>",       "size, timestamp, cluster",        cmd_stat},
-    {"fs",       "fs",                "FAT12 geometry and ATA state",    cmd_fs},
-    {"sect",     "sect <lba> [n]",    "raw sector hex dump",             cmd_sect},
-    {"mouse",    "mouse",             "PS/2 mouse state",               cmd_mouse},
-    {"kbd",     "kbd",                "8042 / keyboard diagnostics",     cmd_kbd},
-    {"exec",     "exec <file> [args]","run .jaj or .jsh from disk",      cmd_exec},
-    {"sh",       "sh <file.jsh>",     "run a command script",            cmd_sh},
-    {"gfx",      "gfx [on|off|info]", "VBE graphics mode (640x480x32)",  cmd_gfx},
-    {"demo",     "demo",              "draw shapes + text on the LFB",   cmd_demo},
-    {"font",     "font",              "ASCII 8x16 sample page",          cmd_font},
-    {"floppy",   "floppy",           "floppy controller + drive A",     cmd_floppy},
-    {"fls",      "fls",              "list files on the floppy",        cmd_fls},
-    {"fcat",     "fcat <file>",      "print a file from the floppy",    cmd_fcat},
-    {"fstat",    "fstat <file>",     "floppy file size/cluster/date",   cmd_fstat},
-    {"cdinfo",   "cdinfo",           "ATAPI + ISO9660 state",           cmd_cdinfo},
-    {"cdprobe",  "cdprobe",          "raw IDE/ATAPI signature probe",   cmd_cdprobe},
-    {"cdls",     "cdls [dir]",       "list files on the CD",            cmd_cdls},
-    {"cdcat",    "cdcat <path>",     "print a file from the CD",        cmd_cdcat},
-    {"sound",    "sound",            "Sound Blaster 16 state",          cmd_sound},
-    {"wav",      "wav <file>",       "play a PCM WAV from the disk",    cmd_wav},
-    {"mp3",      "mp3 <file>",       "decode + play an MP3 (minimp3)",  cmd_mp3},
+    {"help", "help", "list all commands, 8 per page", "列出全部命令，每 8 条一页", cmd_help},
+    {"clear", "clear", "clear the screen", "清屏", cmd_clear},
+    {"echo", "echo <text>", "print the given text", "原样输出文字", cmd_echo},
+    {"ver", "ver", "kernel version and build info", "内核版本与构建信息", cmd_ver},
+    {"uptime", "uptime", "ticks and seconds since boot", "开机以来的节拍与秒数", cmd_uptime},
+    {"mem", "mem", "kernel layout and heap usage", "内核内存布局与堆的使用", cmd_mem},
+    {"cpu", "cpu", "CPUID vendor and brand string", "CPUID 厂商与型号", cmd_cpu},
+    {"dev", "dev", "devices this kernel drives", "本内核驱动的设备清单", cmd_dev},
+    {"date", "date", "read the CMOS real-time clock", "读取 CMOS 实时时钟", cmd_date},
+    {"color", "color <0-15>", "set the text color", "设置文字颜色", cmd_color},
+    {"history", "history", "show the command history", "查看历史命令", cmd_history},
+    {"peek", "peek <addr>", "hex dump 64 bytes at an address", "按地址转储 64 字节", cmd_peek},
+    {"beep", "beep [ms]", "PC speaker beep", "PC 喇叭发声", cmd_beep},
+    {"banner", "banner", "print the boot banner", "重印开机横幅", cmd_banner},
+    {"reboot", "reboot", "reboot the machine", "重启", cmd_reboot},
+    {"poweroff", "poweroff", "shut the machine down", "关机", cmd_poweroff},
+    {"fault", "fault", "trigger a divide-by-zero panic", "故意除零，演示异常处理", cmd_fault},
+    {"ls", "ls", "list files on the FAT12 partition", "列出 FAT12 分区文件", cmd_ls},
+    {"cat", "cat <file>", "print a text file", "打印文本文件", cmd_cat},
+    {"stat", "stat <file>", "size, timestamp, cluster", "查看大小、修改时间、首簇", cmd_stat},
+    {"fs", "fs", "FAT12 geometry and ATA state", "FAT12 几何参数与 ATA 状态", cmd_fs},
+    {"sect", "sect <lba> [n]", "raw sector hex dump", "原始扇区十六进制转储", cmd_sect},
+    {"mouse", "mouse", "PS/2 mouse state", "PS/2 鼠标状态", cmd_mouse},
+    {"kbd", "kbd", "8042 / keyboard diagnostics", "8042 与键盘诊断", cmd_kbd},
+    {"exec", "exec <file> [args]", "run .jaj or .jsh from disk", "运行磁盘上的 .jaj 或 .jsh", cmd_exec},
+    {"sh", "sh <file.jsh>", "run a command script", "运行命令脚本", cmd_sh},
+    {"gfx", "gfx [on|off|info]", "VBE graphics mode (640x480x32)", "VBE 图形模式 640x480x32", cmd_gfx},
+    {"demo", "demo", "draw shapes + text on the LFB", "在帧缓冲上画图形与文字", cmd_demo},
+    {"font", "font", "ASCII 8x16 sample page", "ASCII 8x16 字形样例页", cmd_font},
+    {"floppy", "floppy", "floppy controller + drive A", "软盘控制器与 A 盘", cmd_floppy},
+    {"fls", "fls", "list files on the floppy", "列出软盘文件", cmd_fls},
+    {"fcat", "fcat <file>", "print a file from the floppy", "打印软盘上的文件", cmd_fcat},
+    {"fstat", "fstat <file>", "floppy file size/cluster/date", "软盘文件的大小与日期", cmd_fstat},
+    {"cdinfo", "cdinfo", "ATAPI + ISO9660 state", "ATAPI 与 ISO9660 状态", cmd_cdinfo},
+    {"cdprobe", "cdprobe", "raw IDE/ATAPI signature probe", "IDE/ATAPI 原始探测", cmd_cdprobe},
+    {"cdls", "cdls [dir]", "list files on the CD", "列出光盘文件", cmd_cdls},
+    {"cdcat", "cdcat <path>", "print a file from the CD", "按路径打印光盘文件", cmd_cdcat},
+    {"sound", "sound", "Sound Blaster 16 state", "Sound Blaster 16 状态", cmd_sound},
+    {"wav", "wav <file>", "play a PCM WAV from the disk", "播放磁盘上的 PCM WAV", cmd_wav},
+    {"mp3", "mp3 <file>", "decode + play an MP3 (minimp3)", "用 minimp3 解码播放 MP3", cmd_mp3},
+    {"jinfo", "jinfo", "JAFS superblock / free space", "JAFS 超级块与剩余空间", cmd_jinfo},
+    {"jls", "jls [dir]", "list files in JAFS", "列出 JAFS 文件", cmd_jls},
+    {"jstat", "jstat <file>", "inode details of a JAFS file", "JAFS 文件 inode 详情", cmd_jstat},
+    {"jcat", "jcat <file>", "print a JAFS text file", "打印 JAFS 文本文件", cmd_jcat},
+    {"jwrite", "jwrite <f> <text>", "create/overwrite a JAFS text file", "新建/覆盖 JAFS 文本文件", cmd_jwrite},
+    {"jmkdir", "jmkdir <dir>", "create a JAFS directory", "新建 JAFS 目录", cmd_jmkdir},
+    {"jrm", "jrm <file>", "delete a JAFS file", "删除 JAFS 文件", cmd_jrm},
+    {"lang", "lang [en|zh]", "switch the UI language", "切换界面语言（en / zh）", cmd_lang},
 };
 constexpr int kCommandCount = (int)(sizeof(kCommands) / sizeof(kCommands[0]));
 
@@ -174,6 +193,8 @@ bool read_line(char* out) {
     unsigned len = 0;
     unsigned browsing = 0;
     out[0] = 0;
+    unsigned char utf[4] = {};
+    int utf_need = 0, utf_have = 0;
 
     for (;;) {
         int k = wait_key();
@@ -213,6 +234,29 @@ bool read_line(char* out) {
             con << out;
             continue;
         }
+        if (k >= 0x80 && k < 0x100 && len + 1 < kLineMax) {
+            /* UTF-8 input (serial console or a pasted string): echo only once
+             * the whole sequence is in, so the CJK glyph pops out atomically */
+            unsigned char b = (unsigned char)k;
+            out[len++] = (char)b;
+            out[len] = 0;
+            if (!utf_have) {
+                utf_need = (b & 0xE0) == 0xC0 ? 2 : (b & 0xF0) == 0xE0 ? 3 : 4;
+                utf[0] = b; utf_have = 1;
+            } else {
+                utf[utf_have++] = b;
+            }
+            if (utf_have == utf_need) {
+                uint32_t cp = (utf_need == 2) ? (utf[0] & 0x1Fu)
+                              : (utf_need == 3) ? (utf[0] & 0x0Fu)
+                              : (utf[0] & 0x07u);
+                for (int i = 1; i < utf_need; ++i) cp = (cp << 6) | (uint32_t)(utf[i] & 0x3F);
+                con.put_wide(cp);
+                utf_have = 0;
+            }
+            browsing = 0;
+            continue;
+        }
         if (k < 0x100 && len + 1 < kLineMax && k >= 32 && k < 127) {
             out[len++] = (char)k;
             con << (char)k;
@@ -237,15 +281,44 @@ const Command* find_command(const char* name) {
 }
 
 void cmd_help(int, char**) {
-    con << "NovaOS shell commands\n\n";
-    for (int i = 0; i < kCommandCount; ++i) {
-        const Command& c = kCommands[i];
-        con << "  " << c.name;
-        for (int pad = (int)kstd::strlen(c.name); pad < 10; ++pad) con << ' ';
+    const int per_page = 8;
+    const int pages = (kCommandCount + per_page - 1) / per_page;
+
+    for (int page = 0; page < pages; ++page) {
+        con.clear();
+        con.set_color(Console::LightCyan);
+        con << T("NovaOS shell commands", "NovaOS 命令列表")
+            << "  (" << (page + 1) << "/" << pages << ")\n";
         con.set_color(Console::DarkGray);
-        con << c.desc << "\n";
+        con << T("  click-free paging: 8 commands per screen", "  每屏 8 条，回车翻页")
+            << "\n\n";
         con.set_color(Console::LightGray);
+
+        int first = page * per_page;
+        int last = first + per_page;
+        if (last > kCommandCount) last = kCommandCount;
+        for (int i = first; i < last; ++i) {
+            const Command& c = kCommands[i];
+            con.set_color(Console::White);
+            con << "  " << c.name;
+            for (unsigned pad = kstd::display_width(c.name); pad < 11; ++pad) con << ' ';
+            con.set_color(Console::DarkGray);
+            con << (g_lang == LANG_ZH ? c.desc_zh : c.desc) << "\n";
+        }
+        con.set_color(Console::LightGray);
+
+        if (page + 1 < pages) {
+            con << "\n";
+            con.set_color(Console::Yellow);
+            con << T("[Enter] next page   [q] quit", "按回车继续下一页，按 q 退出");
+            con << "  ";
+            int k = wait_key();
+            con << "\n";
+            if (k == 'q' || k == 'Q' || k == KeyEsc || k == 3) return;
+        }
     }
+    con << "\n";
+    con.set_color(Console::LightGray);
 }
 
 void cmd_clear(int, char**) {
@@ -264,13 +337,14 @@ void cmd_echo(int argc, char** argv) {
 void cmd_banner(int, char**);
 
 void cmd_ver(int, char**) {
-    con << "NovaOS 0.3\n";
+    con << "NovaOS 0.4\n";
     con << "  kernel   : 32-bit x86, freestanding C++ (" << __VERSION__ << ")\n";
     con << "  loaded at: 0x10000, end 0x";
     con.write_hex((uint32_t)&_kernel_end);
     con << "\n  build    : " << __DATE__ << " " << __TIME__ << "\n";
     con << "  v0.2     : ATA PIO rw, FAT12, mouse, .jaj/.jsh loader\n";
     con << "  v0.3     : VBE linear fb, floppy, ATAPI+ISO9660, SB16 wav/mp3\n";
+    con << "  v0.4     : help paging, JAFS (read/write), zh UI with 16x16 CJK font\n";
 }
 
 void cmd_uptime(int, char**) {
@@ -587,11 +661,7 @@ void cmd_cat(int argc, char** argv) {
         return;
     }
     con.set_color(Console::White);
-    for (uint32_t i = 0; i < size; ++i) {
-        char c = (char)g_file_buf[i];
-        if (c == '\r') continue;
-        con << c;
-    }
+    con.write_utf8((const char*)g_file_buf, size);
     if (size && g_file_buf[size - 1] != '\n') con << '\n';
     con.set_color(Console::LightGray);
 }
@@ -959,6 +1029,112 @@ void cmd_wav(int argc, char** argv) {
     con << "wav: done (" << sound.chunks() << " DMA chunks)\n";
 }
 
+/* ---------------------------------------------------------------- */
+/* JAFS                                                              */
+/* ---------------------------------------------------------------- */
+static void print_jstat_line(const JafsStat& st) {
+    char name[33];
+    kstd::copy(name, st.name, sizeof(name));
+    con << "  " << name;
+    int pad = 26 - (int)kstd::display_width(name);
+    for (int i = 0; i < pad; ++i) con << ' ';
+    con.set_color(Console::DarkGray);
+    if (st.type == 2) con << "<dir>";
+    else { con << st.size << " bytes"; }
+    con << "  inode " << st.inode << "  " << st.nblocks << " blk\n";
+    con.set_color(Console::LightGray);
+}
+
+void cmd_jinfo(int, char**) {
+    JafsInfo in;
+    if (!jafs.info(&in)) { con << "jafs: " << jafs.error() << "\n"; return; }
+    con << "jafs  : mounted at LBA 8192, label \"" << in.label << "\"\n";
+    con << "        block " << in.block_size << " B, " << in.total_blocks << " blocks ("
+        << (in.total_blocks * in.block_size) / 1024 << " KiB), data from block " << in.data_start << "\n";
+    con << "        free " << in.free_blocks << " blocks ("
+        << (in.free_blocks * in.block_size) / 1024 << " KiB), inodes " << in.used_inodes
+        << "/96 used, root inode " << in.root_inode << "\n";
+}
+
+void cmd_jls(int argc, char** argv) {
+    const char* dir = argc > 1 ? argv[1] : "/";
+    JafsStat st;
+    int ino = jafs.find(dir);
+    if (ino < 0) { con << "jls: " << jafs.error() << "\n"; return; }
+    if (!jafs.stat(dir, &st) || st.type != 2) { con << "jls: not a directory: " << dir << "\n"; return; }
+
+    /* list the requested directory by scanning its entries */
+    JafsStat entries[128];
+    int n = 0;
+    uint8_t buffer[6144];
+    uint32_t size = 0;
+    if (jafs.list_dir(dir, entries, 128, &n) && n > 0) {
+        con << dir << ": " << n << " entr" << (n == 1 ? "y" : "ies") << "\n";
+        for (int i = 0; i < n; ++i) print_jstat_line(entries[i]);
+    } else if (n == 0) {
+        con << dir << ": empty\n";
+    } else {
+        con << "jls: " << jafs.error() << "\n";
+    }
+}
+
+void cmd_jstat(int argc, char** argv) {
+    if (argc < 2) { con << "usage: jstat <file>\n"; return; }
+    JafsStat st;
+    if (!jafs.stat(argv[1], &st)) { con << "jstat: " << jafs.error() << "\n"; return; }
+    con << "name   : " << st.name << "\n";
+    con << "inode  : " << st.inode << (st.type == 2 ? " (directory)" : " (file)") << "\n";
+    con << "size   : " << st.size << " bytes (" << st.nblocks << " blocks)\n";
+    con << "blocks :";
+    for (uint32_t i = 0; i < st.nblocks && i < 12; ++i) {
+        con << " " << jafs.inode_block_of(st.inode, (int)i);
+    }
+    con << "\n";
+    con << "mtime  : " << st.mtime << " (unix)\n";
+}
+
+void cmd_jcat(int argc, char** argv) {
+    if (argc < 2) { con << "usage: jcat <file>\n"; return; }
+    uint32_t size = 0;
+    if (!jafs.read_file(argv[1], g_file_buffer, sizeof(g_file_buffer), &size)) {
+        con << "jcat: " << jafs.error() << "\n";
+        return;
+    }
+    con.write_utf8((const char*)g_file_buffer, size);
+    if (size && g_file_buffer[size - 1] != '\n') con << "\n";
+}
+
+void cmd_jwrite(int argc, char** argv) {
+    if (argc < 3) { con << "usage: jwrite <file> <text...>\n"; return; }
+    char text[256];
+    text[0] = 0;
+    size_t len = 0;
+    for (int i = 2; i < argc; ++i) {
+        if (i > 2 && len + 1 < sizeof(text)) text[len++] = ' ';
+        const char* a = argv[i];
+        while (*a && len + 1 < sizeof(text)) text[len++] = *a++;
+    }
+    text[len++] = '\n';
+    text[len] = 0;
+    if (!jafs.write_file(argv[1], (const uint8_t*)text, (uint32_t)len)) {
+        con << "jwrite: " << jafs.error() << "\n";
+        return;
+    }
+    con << "jafs: wrote " << len << " bytes to " << argv[1] << "\n";
+}
+
+void cmd_jmkdir(int argc, char** argv) {
+    if (argc < 2) { con << "usage: jmkdir <dir>\n"; return; }
+    if (!jafs.mkdir(argv[1])) { con << "jmkdir: " << jafs.error() << "\n"; return; }
+    con << "jafs: directory " << argv[1] << " created\n";
+}
+
+void cmd_jrm(int argc, char** argv) {
+    if (argc < 2) { con << "usage: jrm <file>\n"; return; }
+    if (!jafs.remove(argv[1])) { con << "jrm: " << jafs.error() << "\n"; return; }
+    con << "jafs: " << argv[1] << " removed\n";
+}
+
 void cmd_mp3(int argc, char** argv) {
     if (argc < 2) { con << "usage: mp3 <file.mp3>\n"; return; }
     uint32_t size = 0;
@@ -1013,7 +1189,7 @@ void execute(char* line, int depth) {
         con.set_color(Console::LightRed);
         con << "unknown command: " << argv[0] << "\n";
         con.set_color(Console::LightGray);
-        con << "type 'help' for the command list\n";
+        con << T("type 'help' for the command list\n", "输入 help 查看命令列表\n");
         return;
     }
     cmd->fn(argc, argv);
@@ -1107,17 +1283,54 @@ void cmd_sh(int argc, char** argv) {
 
 void banner() {
     con.set_color(Console::LightCyan);
-    con <<
-        "  +--------------------------------------------------------------+\n"
-        "  |  NovaOS 0.3   a small x86 kernel with a C++ shell            |\n"
-        "  |  protected mode - gfx/floppy/cd/sound - PS/2 - FAT12          |\n"
-        "  |  type 'help' to list commands                                |\n"
-        "  +--------------------------------------------------------------+\n";
+    if (g_lang == LANG_ZH) {
+        con << "  +--------------------------------------------------------------+\n"
+               "  |  NovaOS 0.4   一个自研的 32 位 x86 小操作系统                 |\n"
+               "  |  图形·软盘·光盘·声卡 · PS/2 · FAT12 · JAFS 自制文件系统       |\n"
+               "  |  输入 help 查看命令，输入 lang en 切回英文                   |\n"
+               "  +--------------------------------------------------------------+\n";
+    } else {
+        con << "  +--------------------------------------------------------------+\n"
+               "  |  NovaOS 0.4   a small x86 kernel with a C++ shell            |\n"
+               "  |  gfx / floppy / cd / sound - PS/2 - FAT12 - JAFS             |\n"
+               "  |  type 'help' to list commands                                |\n"
+               "  +--------------------------------------------------------------+\n";
+    }
     con.set_color(Console::LightGray);
     con << "\n";
 }
 
 void cmd_banner(int, char**) { banner(); }
+
+void cmd_lang(int argc, char** argv) {
+    if (argc < 2) {
+        con << T("lang: current is English. usage: lang zh | lang en\n",
+                 "lang: 当前为中文。用法：lang zh | lang en\n");
+        con << T("  zh needs the graphics console (16x16 CJK font)\n",
+                 "  zh 需要图形控制台（16x16 中文字库）\n");
+        return;
+    }
+    Lang want = (kstd::strcmp(argv[1], "zh") == 0) ? LANG_ZH : LANG_EN;
+    char err[64] = {};
+    if (!set_language(want, err, sizeof(err))) {
+        con.set_color(Console::LightRed);
+        con << "lang: " << err << "\n";
+        con.set_color(Console::LightGray);
+        return;
+    }
+    /* a fresh screen: the mode switch leaves VGA leftovers behind */
+    con.clear();
+    if (want == LANG_ZH) {
+        con.set_color(Console::LightGreen);
+        con << "已经切换到中文界面。图形控制台 640x480x32，字形 16x16。\n";
+        con << "提示：输入 help 查看命令，每页 8 条。\n";
+    } else {
+        con.clear();
+        con.set_color(Console::LightGreen);
+        con << "Switched back to English (the console stays in graphics mode).\n";
+    }
+    con.set_color(Console::LightGray);
+}
 
 void shell_loop() {
     char line[kLineMax];
@@ -1186,6 +1399,15 @@ extern "C" void kmain() {
     con << " vbe: " << (vinfo.available ? "available" : "missing") << " mode 0x";
     con.write_hex(vinfo.mode);
     con << " (gfx on / demo / font to switch)\n";
+    if (jafs.mount(kJafsLba, kJafsSectors)) {
+        JafsInfo ji;
+        jafs.info(&ji);
+        con << " jafs: mounted at LBA " << kJafsLba << ", \"" << ji.label << "\", "
+            << ji.free_blocks << " free blocks\n";
+    } else {
+        con.set_color(Console::Yellow);
+        con << " jafs: not mounted (" << jafs.error() << ")\n";
+    }
     con.set_color(Console::LightGray);
     con << "\n";
 

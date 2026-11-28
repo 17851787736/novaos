@@ -5,7 +5,7 @@
 不需要 GRUB、不需要 nasm、不需要 libc，一条命令编译出可直接引导的 `novaos.img`，
 在 iOS/iPadOS 的 **UTM（QEMU）** 里启动。
 
-当前版本 **0.3**。0.3 的重点是 **图形 + 三种外设（软盘、光盘、声卡）**：
+当前版本 **0.4**：help 自动分页、**JAFS 自制文件系统（读写）**、**中文界面（16×16 点阵字库）**。0.3 的重点是 **图形 + 三种外设（软盘、光盘、声卡）**：
 
 ![demo](docs/screenshot-demo.png)
 
@@ -57,6 +57,22 @@
 **MP4 播放推迟到 0.4**：MP3 的帧解码已经够占内存和算力，MP4 还要 H.264 + 音频同步 + YUV→RGB，
 留到有分页和更大堆之后再上。
 
+## 1.2 v0.4 相对 v0.3 做了什么
+
+| 需求 | 实现情况 |
+| --- | --- |
+| `help` 一次放不完 | 改成 **每页 8 条**，页尾提示「按回车继续下一页，按 q 退出」，中文界面下提示也同步汉化 |
+| 自制文件系统 | **JAFS**（NovaOS Archive File System）：512 B 块、96 B inode、每文件 12 个直接块（6 KiB）、块位图、UTF-8 文件名、目录项就是 inode 号；**可读可写**，支持 `jls/jstat/jcat/jwrite/jmkdir/jrm` |
+| 中文汉化 | 控制台支持 UTF-8 解码，图形模式用 **16×16 点阵中文字库**（从 Noto Sans CJK 烤出来的子集，220 字形、约 13 KiB）绘制，`lang zh` 一键切换（自动切 640×480×32 图形模式），`lang en` 切回英文 |
+
+中文界面效果（命令名英文、描述中文，每页 8 条）：
+
+![zh](docs/screenshot-zh-help.png)
+
+JAFS 里的中文文件名、中文文件内容都能正常显示：
+
+![jafs](docs/screenshot-jafs.png)
+
 ## 2. 目录结构
 
 ```
@@ -80,16 +96,22 @@ novaos/
 ├── kernel/wav.cpp         RIFF/PCM 解析 + 统一转 8-bit 单声道
 ├── kernel/mp3.cpp         minimp3 封装（含 freestanding 的 memcpy/memset/memmove）
 ├── kernel/third_party/    minimp3.h（CC0）
+├── kernel/jafs.cpp        JAFS：超级块 / inode / 位图 / 目录 / 读写
+├── kernel/i18n.cpp        语言切换（zh 会自动切到图形控制台）
 ├── kernel/jaj.cpp         .jaj 加载器 + 给用户程序的 API 表
 ├── kernel/main.cpp        命令表、行编辑、全部 shell 命令
 ├── kernel/kernel.ld       内核链接到 0x10000
+├── include/font16x16.hpp  tools/genfont16.py 生成的中文点阵（只含源码里用到的字）
 ├── include/*.hpp          各模块头文件；include/jaj.h 是给用户程序用的 ABI
 ├── user/hello.c           示例程序 → 构建成 HELLO.JAJ
 ├── user/count.c           示例程序：sleep + 轮询按键 → COUNT.JAJ
 ├── rootfs/                会被打进 FAT12 主盘分区的文件（含 SOUND.WAV / TONE.MP3 音频测试素材）
 ├── floppy/                会被打进 novaos.flp 的文件（FLOP.TXT）
 ├── cdrom/                 会被打进 novaos.iso 的文件（CDTEST.TXT）
+├── jafs/                  会被打进 JAFS 分区的文件（说明.TXT / JAFS.TXT / 文档/示例.TXT）
 ├── tools/genfont.py       用 PIL 把 TTF 烤成 8×16 点阵 → include/font8x16.hpp
+├── tools/genfont16.py     扫描源码里的中文 → 16×16 点阵 → include/font16x16.hpp
+├── tools/jafs.py          JAFS 镜像生成器（build.py 调它）
 ├── tools/shim/            freestanding 用的 stdlib.h / string.h 垫片（给 minimp3）
 ├── tools/build.py         一键构建：汇编 → 编译内核 → 编译 .jaj → 造 FAT12 → 拼镜像 → QCOW2
 ├── tools/run-qemu.sh      本地 QEMU 启动脚本
@@ -111,6 +133,8 @@ LBA 6144 ..      空（镜像总共 8 MiB）
 ```
 novaos.flp   1.44 MB superfloppy：BPB 直接在 LBA 0，没有 MBR（FAT12，media 0xF0，18 扇区/道）
 novaos.iso   ISO9660（interchange level 1，无 Joliet）：CDTEST.TXT，2048 字节/扇区
+
+主盘的 LBA 8192 .. 12287 是 **JAFS 分区**（1 MiB = 2048 个 512 B 块），和 FAT12 共用一块盘。
 ```
 
 关键点：**引导代码不再硬编码分区位置**，内核启动后读 MBR 分区表拿到起始 LBA，
@@ -200,6 +224,13 @@ qemu-system-i386 -m 64 -drive file=novaos.img,format=raw,if=ide,index=0 -boot or
 | `sound` | **SB16 是否就绪、DSP 版本、mixer 状态** |
 | `wav <file>` | **播放磁盘上的 PCM WAV** |
 | `mp3 <file>` | **用 minimp3 解码并播放 MP3（受 48 KiB 读缓冲限制，约 3–5 秒素材）** |
+| `jinfo` | **JAFS 超级块：块大小、总块/空闲块、inode 使用数、卷标** |
+| `jls [dir]` | **列出 JAFS 目录（支持 `/文档` 这种路径，中文名照常显示）** |
+| `jstat <file>` | **inode 号、类型、字节数、占用块号、mtime** |
+| `jcat <file>` | **打印 JAFS 文本文件（UTF-8 + 中文）** |
+| `jwrite <file> <text>` | **新建或覆盖一个文本文件（分配块、更新位图）** |
+| `jmkdir <dir>` / `jrm <file>` | **建目录 / 删文件（回收块与 inode）** |
+| `lang [en\|zh]` | **切换界面语言；zh 需要图形控制台，会自动 `gfx on`** |
 | `reboot` / `poweroff` | 重启 / 关机 |
 | `fault` | 故意除零，演示异常现场 |
 
@@ -347,7 +378,51 @@ CHS 由 LBA 换算（18 扇区/道），DMA 用 ch2，bounce 缓冲固定在物�
 `0x41` 设采样率。每个 chunk 32 KiB，播完再 unmask/mask 下一块，
 因而不需要 IRQ5 中断处理也能连续出声（代价是 chunk 之间有极小的间隙）。
 
-## 10. 下一步（0.4 候选）
+## 9.3 JAFS 格式
+
+```
+block 0        超级块：magic "JAFS"、版本、块大小、总块数、inode 数、
+               inode 表起始块、位图块、数据起始块、根 inode、卷标
+block 1..18    inode 表：96 个 inode × 96 字节
+block 19       块位图（1 bit 一块，2048 块正好 256 字节）
+block 20..     数据区
+```
+
+inode 96 字节：`u16 type`（0 空闲 / 1 文件 / 2 目录）、`u16 links`、`u32 size`、
+`u32 nblocks`、`u32 blocks[12]`（直接块号，所以单文件上限 6 KiB）、`u32 mtime`、
+`char name[32]`（UTF-8，所以中文文件名是天生的，不用 8.3）。
+
+目录就是「内容是 u32 inode 号的文件」，一个块能放 128 项；`resolve()` 逐段查目录项，
+`find/ls/stat/cat` 都走它。写文件时先回收旧块，再按位图首次适配分配，
+最后一次刷 inode + 位图；删除文件会把它的块和 inode 都标记空闲。
+
+Python 侧的 `tools/jafs.py` 用同一套布局生成镜像（首次适配、目录项按名字排序），
+所以「构建时放进去的文件」和「系统里 `jwrite` 出来的文件」完全兼容。
+
+## 9.4 中文是怎么塞进 640 KiB 的
+
+- **不做全字库**：`tools/genfont16.py` 扫描 `kernel/*.cpp`、`include/*.hpp`、`rootfs/`、
+  `jafs/`、`floppy/`、`cdrom/` 里出现的所有 CJK / 全角标点（连文件名的字都扫），
+  用 Noto Sans CJK 在 16 px 下渲染成 16×16 的 1bpp 位图，按码点排序后写成
+  `include/font16x16.hpp`。现在一共 **220 个字形、约 13 KiB**，命中就画、没命中就显示 `?`。
+- 排序数组 + 二分查找（`Gfx::draw_glyph16`），每个字占 **两个文本单元格**（16×16 像素）。
+- 控制台的 `write()` 解 UTF-8：ASCII 走原来的 8×16 字体，其余码点交给 `put_wide()`；
+  文本模式没有像素可用，就退化成 `?`（所以 `lang zh` 会先切图形模式）。
+- 串口仍然镜像原始 UTF-8 字节，因此无头测试的日志里中文是可读的。
+
+## 9.5 v0.4 的坑
+
+1. **内核变胖了**：加字库和 JAFS 后 `.text+.rodata` 到了 111 KiB，超出原来 200 扇区（100 KiB）
+   的加载窗口，`build.py` 直接拒绝构建；把 `KERNEL_SECTORS` 提到 400（200 KiB），
+   引导扇区一次读一个扇区、段指针每次 +0x20，所以扩大窗口不改引导逻辑。
+2. **切模式后第一屏有残影**：SeaBIOS 会把刚才的文本模式屏幕重绘进线性帧缓冲，
+   紧跟模式切换打印的几行会和残影叠在一起。对策是切完模式先 `clear()` 两次，
+   `lang` 成功后再 `clear()` 一次再输出提示。
+3. **按字节打印中文＝一堆问号**：`cat`/`jcat` 原来逐字节 `con << ch`，每个 ≥0x80 的字节都会
+   被当成非法字符。改成 `Console::write_utf8(ptr, len)` 整体解码，顺带统一处理 `\r` 和列宽
+   （`kstd::display_width` 把非 ASCII 算 2 格，`ls` 的列才对得齐）。
+
+## 10. 下一步（0.5 候选）
 
 - **MP4 播放器**（0.3 明确推迟）：H.264 解码 + 音频轨 + YUV420→RGB 缩放
 - FAT12 写入（新建/删除/覆盖），`rootfs` 支持子目录
@@ -362,6 +437,8 @@ CHS 由 LBA 换算（18 扇区/道），DMA 用 ch2，bounce 缓冲固定在物�
 - `.jaj` 程序跑在内核态（ring 0），没有内存保护
 - 图形只有 640×480×32 一种模式，没有双缓冲（画大图时能看见撕裂）
 - MP3 一次只能读 48 KiB 进内存（约 3–5 秒），没有流式解码；MP4 未实现
+- 中文只有字库里那 220 个字形（源码里用到的字），输入字库外的汉字会显示 `?`
+- JAFS 单文件上限 6 KiB（12 个直接块），没有间接块、没有 fsck、没有权限位
 - 没有 IRQ5/DMA 完成中断，声音按 chunk 阻塞播放
 - 只支持 VGA 文本/ASCII 和 8×16 点阵的 ASCII 字形，没有中文字库（图形模式下中文仍是空白）
 - 只在 QEMU（SeaBIOS）上实测通过

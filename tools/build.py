@@ -18,9 +18,11 @@ import shutil
 import struct
 import subprocess
 import sys
+import sys as _sys
 import tempfile
 import time
 
+_sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUILD = os.path.join(ROOT, "build")
 STAGE = os.path.join(BUILD, "rootfs")
@@ -28,8 +30,10 @@ IMAGE = os.path.join(ROOT, "novaos.img")
 QCOW2_IMAGE = os.path.join(ROOT, "novaos.qcow2")
 FLOPPY_IMAGE = os.path.join(ROOT, "novaos.flp")
 CD_IMAGE = os.path.join(ROOT, "novaos.iso")
+JAFS_LBA = 8192                    # JAFS area: LBA 8192 .. 12287 (1 MiB)
+JAFS_SECTORS = 2048
 
-KERNEL_SECTORS = 200              # 200 * 512 = 100 KiB reserved for the kernel
+KERNEL_SECTORS = 400              # 400 * 512 = 200 KiB reserved for the kernel
 IMAGE_BYTES = 8 * 1024 * 1024     # 8 MiB raw disk
 PART_LBA = 2048                   # FAT12 partition start (1 MiB in)
 PART_SECTORS = 4096               # 2 MiB partition
@@ -369,6 +373,22 @@ def build(args):
         f.write(head)
         f.write(b"\0" * (PART_LBA * SECTOR - len(head)))
         f.write(tail)
+    # --- JAFS area (our own filesystem, inside the same disk) -----------
+    import jafs as jafslib
+    jafs_dir = os.path.join(ROOT, "jafs")
+    try:
+        if os.path.isdir(jafs_dir):
+            jimg, jstats = jafslib.build_tree(jafs_dir, JAFS_SECTORS, label="NOVAOS JAFS")
+        else:
+            jimg, jstats = jafslib.build([], JAFS_SECTORS, label="NOVAOS JAFS")
+        with open(IMAGE, "r+b") as f:
+            f.seek(JAFS_LBA * SECTOR)
+            f.write(jimg)
+        print("  jafs    : LBA {} (+{}), {} of {} blocks used, {} inodes"
+              .format(JAFS_LBA, JAFS_SECTORS, jstats["used"], jstats["total_blocks"], jstats["inodes"]))
+    except Exception as exc:                          # noqa: BLE001
+        print(f"  jafs    : skipped ({exc})")
+
     # --- floppy image (1.44 MB superfloppy with its own BPB) ------------
     floppy_dir = os.path.join(ROOT, "floppy")
     ffl = []

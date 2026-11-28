@@ -21,6 +21,11 @@ public:
     void clear();
     void putc(char c);
     void write(const char* s);
+    /* Bounded UTF-8 writer: used for file contents (skips CR, keeps CJK). */
+    void write_utf8(const char* s, unsigned n);
+    /* Draws one decoded codepoint: ASCII via the 8x16 font, CJK via the
+     * 16x16 subset (graphics mode only). */
+    void put_wide(uint32_t cp);
     void write_hex(uint32_t v);
     void write_hex64(uint64_t v);
     void write_dec(int32_t v);

@@ -1,5 +1,6 @@
 #include "console.hpp"
 #include "gfx.hpp"
+#include "kstd.hpp"
 
 namespace nova {
 
@@ -134,8 +135,59 @@ void Console::putc(char c) {
     sync_cursor();
 }
 
+void Console::put_wide(uint32_t cp) {
+    if (cp < 0x80) { putc((char)cp); return; }
+
+    if (overlay_erase_) overlay_erase_();
+    if (row_ >= rows_) row_ = rows_ - 1;
+    if (col_ >= WIDTH) { col_ = 0; if (++row_ >= rows_) scroll(); }
+
+    if (gfx_ && col_ + 2 <= WIDTH && row_ < rows_) {
+        uint32_t fg = Gfx::palette((uint8_t)(color_ & 0x0F));
+        uint32_t bg = Gfx::palette((uint8_t)(color_ >> 4));
+        if (gfx.draw_glyph16((int)col_, (int)row_, cp, fg, bg)) {
+            col_ += 2;
+            if (col_ >= WIDTH) newline();
+            sync_cursor();
+            return;
+        }
+    }
+    /* text mode (or a codepoint outside the baked subset) */
+    putc('?');
+    sync_cursor();
+}
+
 void Console::write(const char* s) {
-    while (*s) putc(*s++);
+    write_utf8(s, (unsigned)kstd::strlen(s));
+}
+
+void Console::write_utf8(const char* s, unsigned n) {
+    const char* end = s + n;
+    while (s < end && *s) {
+        unsigned char c = (unsigned char)*s;
+        if (c < 0x80) { if (c != '\r') putc(*s); ++s; continue; }
+
+        int need;
+        uint32_t cp;
+        if ((c & 0xE0) == 0xC0) { need = 2; cp = c & 0x1Fu; }
+        else if ((c & 0xF0) == 0xE0) { need = 3; cp = c & 0x0Fu; }
+        else if ((c & 0xF8) == 0xF0) { need = 4; cp = c & 0x07u; }
+        else { putc('?'); ++s; continue; }
+
+        const char* p = s + 1;
+        bool ok = p + (need - 1) <= end;
+        for (int i = 1; i < need && ok; ++i) {
+            if ((*p & 0xC0) != 0x80) { ok = false; break; }
+            cp = (cp << 6) | (uint32_t)(*p & 0x3F);
+            ++p;
+        }
+        if (!ok) { putc('?'); ++s; continue; }
+
+        /* keep the serial log in real UTF-8 so tests stay readable */
+        for (const char* q = s; q < p; ++q) serial_putc(*q);
+        put_wide(cp);
+        s = p;
+    }
 }
 
 void Console::write_dec(int32_t v) {

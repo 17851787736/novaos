@@ -1,0 +1,5 @@
+NovaOS JAFS 分区
+
+这是自己写的文件系统，不是 FAT12。
+每个文件最多 6 KiB，文件名支持 UTF-8。
+可以 jwrite 新建，jrm 删除。

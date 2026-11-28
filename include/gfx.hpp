@@ -29,6 +29,9 @@ public:
 
     void draw_char(int col, int row, char ch, uint32_t fg, uint32_t bg);
     void draw_text(int col, int row, const char* text, uint32_t fg, uint32_t bg);
+    /* 16x16 CJK / full-width glyph; returns false when the codepoint is not
+     * in the baked subset (the console then falls back to '?'). */
+    bool draw_glyph16(int col, int row, uint32_t cp, uint32_t fg, uint32_t bg);
 
     /* Save/restore a rectangle for overlay drawing (the mouse pointer). */
     bool save(int x, int y, int w, int h, uint32_t* out);

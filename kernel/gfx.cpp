@@ -1,4 +1,5 @@
 #include "gfx.hpp"
+#include "font16x16.hpp"
 #include "font8x16.hpp"
 #include "kstd.hpp"
 #include "vbe.hpp"
@@ -102,6 +103,27 @@ void Gfx::draw_char(int col, int row, char ch, uint32_t fg, uint32_t bg) {
         for (int x = 0; x < m_.cell_w; ++x)
             dst[x] = (bits & (0x80 >> x)) ? fg : bg;
     }
+}
+
+bool Gfx::draw_glyph16(int col, int row, uint32_t cp, uint32_t fg, uint32_t bg) {
+    int lo = 0, hi = (int)kGlyph16Count - 1;
+    const Glyph16* g = nullptr;
+    while (lo <= hi) {
+        int mid = (lo + hi) / 2;
+        if (kGlyphs16[mid].cp == cp) { g = &kGlyphs16[mid]; break; }
+        if (kGlyphs16[mid].cp < cp) lo = mid + 1; else hi = mid - 1;
+    }
+    if (!g) return false;
+
+    int x0 = col * text_width();
+    int y0 = row * text_height();
+    /* two text cells wide: 16x16 pixels, no gap */
+    for (int y = 0; y < 16; ++y) {
+        uint16_t bits = g->rows[y];
+        for (int x = 0; x < 16; ++x)
+            pixel(x0 + x, y0 + y, (bits & (1u << (15 - x))) ? fg : bg);
+    }
+    return true;
 }
 
 void Gfx::draw_text(int col, int row, const char* text, uint32_t fg, uint32_t bg) {

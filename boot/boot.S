@@ -1,10 +1,10 @@
 /* NovaOS boot sector: 512-byte MBR.
  * Loads the kernel (starting at LBA 1) into 0x10000 via BIOS EDD, then enters
  * 32-bit protected mode and calls the kernel entry point.
- * Assemble with: gcc -m32 -DKERNEL_SECTORS=200 -c boot.S
+ * Assemble with: gcc -m32 -DKERNEL_SECTORS=400 -c boot.S
  */
 #ifndef KERNEL_SECTORS
-#define KERNEL_SECTORS 200
+#define KERNEL_SECTORS 400
 #endif
 #define LOAD_SEG 0x1000          /* kernel physical address 0x10000 */
 
