@@ -113,6 +113,10 @@ fs   : app/ ok, system/ ok (3 entries in app/) (4 entries in system/)
 
 ![desktop 075](docs/screenshot-desktop-075.png)
 
+`ver` 补上了 v0.7.1 与 v0.7.5 两行历史：
+
+![boot 075](docs/screenshot-boot-075.png)
+
 ---
 
 ## 0.7 的桌面
