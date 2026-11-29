@@ -1,6 +1,6 @@
 /* Extra glyphs baked into the 16x16 font because they appear as file names
  * on disk: 文档 说明 示例 中文 文件管理器 终端 桌面 应用 系统 */
-/* NovaOS 0.7 desktop.
+/* NovaOS 0.7.1 desktop.
  *
  * One framebuffer, one back buffer, no allocations: the desktop owns the
  * screen while it runs and re-draws everything on any event.  Windows are
@@ -17,8 +17,8 @@
 
 namespace nova {
 
-bool enter_gfx();
-void leave_gfx();
+bool enter_gfx(bool quiet = false);
+void leave_gfx(bool quiet = false);
 
 namespace gui {
 namespace {
@@ -167,7 +167,7 @@ void draw_wallpaper() {
         gfx.draw_text(px / 8, py, wm[i], wm_color, wall_rgb(py * 16));
     }
     int py = (g_h / 2 + 60) / 16;
-    gfx.draw_text((g_w - 80) / 16, py, "NovaOS 0.7", 0x28486A, wall_rgb(py * 16));
+    gfx.draw_text((g_w - 80) / 16, py, "NovaOS 0.7.1", 0x28486A, wall_rgb(py * 16));
 }
 
 void draw_logo_mark(int x, int y, int s, uint32_t bg) {
@@ -187,8 +187,8 @@ void draw_topbar() {
     gfx.fill_rect(0, 0, g_w, kTopBar, kBar);
     gfx.fill_rect(0, kTopBar - 1, g_w, 1, kBarLine);
     gfx.draw_char(1, 0, 'N', kAccent, kBar);
-    gfx.draw_text(2, 0, "NovaOS 0.7", kText, kBar);
-    gfx.draw_text(14, 0, "desktop", kDim, kBar);
+    gfx.draw_text(2, 0, "NovaOS 0.7.1", kText, kBar);
+    put_utf8(14 * 8, 0, "桌面", kDim, kBar);
 
     int min = 0;
     uint32_t hour = rtc_hour_min(&min);
@@ -206,7 +206,7 @@ void draw_topbar() {
     /* exit / close buttons on the right of the top bar */
     g_btn_exit = Rect{g_w - 150, 3, 60, 20};
     gfx.fill_rect(g_btn_exit.x, g_btn_exit.y, g_btn_exit.w, g_btn_exit.h, 0x24303C);
-    gfx.draw_text((g_btn_exit.x + 8) / 8, 0, "exit", kText, 0x24303C);
+    put_utf8(g_btn_exit.x + 12, 0, "退出", kText, 0x24303C);
     g_btn_power = Rect{g_w - 80, 3, 20, 20};
     gfx.fill_rect(g_btn_power.x, g_btn_power.y, g_btn_power.w, g_btn_power.h, 0x5A2A2A);
     gfx.draw_char(g_btn_power.x / 8, 0, 'x', kText, 0x5A2A2A);
@@ -222,7 +222,7 @@ void draw_taskbar() {
     gfx.fill_rect(g_btn_term.x, g_btn_term.y, g_btn_term.w, g_btn_term.h, kBtn);
     put_utf8(g_btn_files.x + 10, g_btn_files.y + 3, "文件管理器", kText, kBtn);
     put_utf8(g_btn_term.x + 26, g_btn_term.y + 3, "终端", kText, kBtn);
-    gfx.draw_text((g_w - 200) / 8, (y + 7) / 16, "click a shortcut to open", kDim, kBar);
+    put_utf8(g_w - 200, y + 7, "单击快捷方式打开", kDim, kBar);
 }
 
 void draw_icon(const Rect& r, int kind, const char* label) {
@@ -263,7 +263,7 @@ void draw_window(int idx) {
     int cx = r.x + 8, cy = r.y + 16;
     if (idx == KFiles) {
         cy += 4;
-        gfx.draw_text(cx / 8, cy / 16, "JAFS /", kAccent, kWinBody);
+        put_utf8(cx, cy, "JAFS /", kAccent, kWinBody);
         cy += 20;
         JafsStat st[24];
         int n = jafs.mounted() ? jafs.list_root(st, 24) : 0;
@@ -271,15 +271,15 @@ void draw_window(int idx) {
             if (cy + 16 > r.y + r.h - 8) break;
             const char* nm = st[i].name;
             gfx.fill_rect(cx, cy + 4, 10, 9, st[i].type == 2 ? 0x39E1C2 : 0x9FE0FF);
-            gfx.draw_text((cx + 16) / 8, cy / 16, nm, kText, kWinBody);
+            put_utf8(cx + 16, cy, nm, kText, kWinBody);
             cy += 16;
         }
-        if (n == 0) gfx.draw_text(cx / 8, cy / 16, "JAFS not mounted", 0xE0A0A0, kWinBody);
+        if (n == 0) put_utf8(cx, cy, "JAFS 未挂载", 0xE0A0A0, kWinBody);
     } else {
         cy += 4;
         for (int i = 0; i < g_term_n; ++i) {
             if (cy + 16 > r.y + r.h - 32) break;
-            gfx.draw_text(cx / 8, cy / 16, g_term[i], kText, kWinBody);
+            put_utf8(cx, cy, g_term[i], kText, kWinBody);
             cy += 16;
         }
         /* prompt line */
@@ -314,7 +314,7 @@ void term_echo(const char* s) { append_line(s); }
 void term_ls(const char* path) {
     JafsStat st[24];
     int n = 0;
-    if (!jafs.list_dir(path, st, 24, &n) || n <= 0) { term_echo("  (empty or not readable)"); return; }
+    if (!jafs.list_dir(path, st, 24, &n) || n <= 0) { term_echo("  （空目录或无法读取）"); return; }
     char line[64];
     for (int i = 0; i < n && i < 12; ++i) {
         kstd::copy(line, "  ", sizeof(line));
@@ -347,16 +347,16 @@ void run_line() {
 
     if (kstd::strcmp(cmd, "gui off") == 0 || kstd::strcmp(cmd, "exit") == 0 ||
         kstd::strcmp(cmd, "quit") == 0) {
-        term_echo("closing the desktop ...");
+        term_echo("正在关闭桌面 ...");
         g_exit = true;
         return;
     }
     if (kstd::strcmp(cmd, "help") == 0) {
-        term_echo("built-ins: help ver ls app system files term clear gui off");
+        term_echo("内置命令：help ver ls app system files term clear gui off");
         return;
     }
     if (kstd::strcmp(cmd, "ver") == 0) {
-        term_echo("NovaOS 0.7  desktop shell  (kernel 0.7, 800x600)");
+        term_echo("NovaOS 0.7.1  桌面终端  (内核 0.7.1, 800x600)");
         return;
     }
     if (kstd::strcmp(cmd, "ls") == 0) { term_ls("/"); return; }
@@ -367,7 +367,7 @@ void run_line() {
     if (kstd::strcmp(cmd, "term") == 0) { g_win[KTerm].open = true; return; }
     if (cmd[0] == 0) return;
     char msg[80];
-    kstd::copy(msg, "  unknown: ", sizeof(msg));
+    kstd::copy(msg, "  未知命令：", sizeof(msg));
     kstd::append_str(msg, cmd, sizeof(msg));
     term_echo(msg);
 }
@@ -447,9 +447,9 @@ void layout() {
     g_term_n = 0;
     g_input_n = 0;
     g_input[0] = 0;
-    append_line("NovaOS 0.7 terminal window");
-    append_line("type help, ls, app, system, files, term");
-    append_line("gui off closes the desktop");
+    append_line("NovaOS 0.7.1 桌面终端");
+    append_line("可用：help ver ls app system files term clear");
+    append_line("输入 gui off 关闭桌面，回到文本终端");
 }
 
 }  // namespace

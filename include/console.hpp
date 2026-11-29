@@ -52,6 +52,12 @@ public:
     using OverlayErase = void (*)();
     void set_overlay_erase(OverlayErase fn) { overlay_erase_ = fn; }
 
+    /* Graphics mode repaints the whole framebuffer per character, which is
+     * fine for a prompt but painful for a full page.  Between begin_batch()
+     * and end_batch() the present is deferred to one blit. */
+    void begin_batch() { batch_ = true; }
+    void end_batch();
+
     Console& operator<<(const char* s) { write(s); return *this; }
     Console& operator<<(char c) { putc(c); return *this; }
     Console& operator<<(int v) { write_dec(v); return *this; }
@@ -64,6 +70,7 @@ private:
     uint8_t color_ = LightGray;
     bool gfx_ = false;
     bool dirty_ = false;
+    bool batch_ = false;
     void flush();
     OverlayErase overlay_erase_ = nullptr;
 

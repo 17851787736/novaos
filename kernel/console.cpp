@@ -143,6 +143,11 @@ void Console::putc(char c) {
  * repainted (replay_text_buffer does 80x25 of them), so the present call is
  * explicit: plot() only marks the buffer dirty. */
 void Console::flush() {
+    if (gfx_ && dirty_ && !batch_) { dirty_ = false; gfx.present(); }
+}
+
+void Console::end_batch() {
+    batch_ = false;
     if (gfx_ && dirty_) { dirty_ = false; gfx.present(); }
 }
 
@@ -159,7 +164,9 @@ void Console::put_wide(uint32_t cp) {
         if (gfx.draw_glyph16((int)col_, (int)row_, cp, fg, bg)) {
             col_ += 2;
             if (col_ >= WIDTH) newline();
+            dirty_ = true;
             sync_cursor();
+            flush();
             return;
         }
     }

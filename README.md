@@ -5,10 +5,15 @@
 不需要 GRUB、不需要 nasm、不需要 libc，一条命令编译出可直接引导的 `novaos.img`，
 在 iOS/iPadOS 的 **UTM（QEMU）** 里启动。
 
-当前版本 **0.7**：**桌面进系统里了**。`gui on` 切到 800×600×32 的双缓冲桌面，`gui off` 回到文本终端；
+当前版本 **0.7.1**：**桌面进系统里了**。`gui on` 切到 800×600×32 的双缓冲桌面，`gui off` 回到文本终端；
 桌面上摆着两个真快捷方式（**文件管理器**、**终端**），点开就是可拖动、可关闭的窗口；
 根目录多了 `app/`（放程序）和 `system/`（放内核与机器配置），整个目录树在构建镜像时就写进 JAFS；
 开机第一屏换成 NovaOS 自己的徽标（`N O V A   O S` 方块字标）。
+
+0.7.1 只调整中文的范围：**文本 shell 全部回到英文，中文只留两处** —— `help zh` 的中文命令页，
+和图形桌面（顶栏、任务栏、窗口标题、窗口内容、终端窗口里的内建输出）。
+原来的 `lang zh` 整屏汉化连同 `lang` 命令一起删掉，`i18n.cpp` / `i18n.hpp` 也不在了，
+`T()` 不再参与任何输出。
 
 0.6 的能力：双缓冲（后备缓冲放 `0x00400000`，`present()` 一次 blit 上屏）、800×600×32 模式、`gfx off` 干净返回 VGA 文本模式。
 
@@ -42,6 +47,10 @@
 
 ![terminal window](docs/screenshot-terminal-window-07.png)
 
+![help zh](docs/screenshot-help-zh.png)
+
+![back to text](docs/screenshot-back-to-text-07.png)
+
 ![boot emblem](docs/screenshot-boot-emblem-07.png)
 
 ---
@@ -55,8 +64,9 @@ nova> gui off         # 关掉桌面，回到这个文本终端
 
 桌面结构：
 
-- 顶栏：徽标、版本、CMOS 时钟，右边是 `exit` 和关机按钮
+- 顶栏：徽标、版本、CMOS 时钟，右边是 `退出` 和关机按钮
 - 桌面：两个快捷方式 `文件管理器` / `终端`（单击图标或点任务栏都能开）
+- 中文只在图形界面和 `help zh` 里：shell 的报错、`ls`/`ver`/`banner` 一律英文
 - 窗口：标题栏可拖动、右上角 `x` 关闭，内容按 8×16 字符格对齐
 - 终端窗口自带内建命令：`help` `ver` `ls` `app` `system` `files` `term` `clear` `gui off`
 
@@ -338,10 +348,10 @@ qemu-system-i386 -m 64 -drive file=novaos.img,format=raw,if=ide,index=0 -boot or
 | `jinfo` | **JAFS 超级块：块大小、总块/空闲块、inode 使用数、卷标** |
 | `jls [dir]` | **列出 JAFS 目录（支持 `/文档` 这种路径，中文名照常显示）** |
 | `jstat <file>` | **inode 号、类型、字节数、占用块号、mtime** |
+| `help zh` | **中文命令页：切到 640×480×32 图形控制台画 16×16 汉字，翻完自动回文本模式** |
 | `jcat <file>` | **打印 JAFS 文本文件（UTF-8 + 中文）** |
 | `jwrite <file> <text>` | **新建或覆盖一个文本文件（分配块、更新位图）** |
 | `jmkdir <dir>` / `jrm <file>` | **建目录 / 删文件（回收块与 inode）** |
-| `lang [en\|zh]` | **切换界面语言；zh 需要图形控制台，会自动 `gfx on`** |
 | `reboot` / `poweroff` | 重启 / 关机 |
 | `fault` | 故意除零，演示异常现场 |
 

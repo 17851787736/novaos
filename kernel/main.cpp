@@ -22,7 +22,6 @@
 #include "wav.hpp"
 #include "mp3.hpp"
 #include "jafs.hpp"
-#include "i18n.hpp"
 #include "sector.hpp"
 #include "gfx.hpp"
 #include "gui.hpp"
@@ -30,6 +29,9 @@
 namespace nova {
 
 extern "C" uint8_t _kernel_end;
+
+bool enter_gfx(bool quiet = false);
+void leave_gfx(bool quiet = false);
 
 namespace {
 
@@ -53,7 +55,7 @@ struct Command {
     CmdFn fn;
 };
 
-void cmd_help(int, char**);
+void cmd_help(int argc, char** argv);
 void cmd_clear(int, char**);
 void cmd_echo(int argc, char** argv);
 void cmd_ver(int, char**);
@@ -105,7 +107,6 @@ void cmd_jmkdir(int argc, char** argv);
 void cmd_jrm(int argc, char** argv);
 void cmd_jcheck(int, char**);
 void cmd_jput(int argc, char** argv);
-void cmd_lang(int argc, char** argv);
 void cmd_cdls(int argc, char** argv);
 void cmd_cdcat(int argc, char** argv);
 
@@ -164,7 +165,6 @@ const Command kCommands[] = {
     {"jrm", "jrm <file>", "delete a JAFS file", "删除 JAFS 文件", cmd_jrm},
     {"jcheck", "jcheck", "verify every JAFS file's CRC-32", "校验 JAFS 全部文件的 CRC-32", cmd_jcheck},
     {"jput", "jput <fat> <jafs>", "copy a FAT12 file into JAFS", "把 FAT12 文件拷进 JAFS", cmd_jput},
-    {"lang", "lang [en|zh]", "switch the UI language", "切换界面语言（en / zh）", cmd_lang},
 };
 constexpr int kCommandCount = (int)(sizeof(kCommands) / sizeof(kCommands[0]));
 
@@ -338,18 +338,47 @@ const Command* find_command(const char* name) {
     return nullptr;
 }
 
-void cmd_help(int, char**) {
+void cmd_help(int argc, char** argv) {
+    bool zh = false;
+    if (argc > 1) {
+        if (kstd::strcmp(argv[1], "zh") == 0 || kstd::strcmp(argv[1], "cn") == 0) {
+            zh = true;
+        } else {
+            con << "usage: help [zh]\n";
+            return;
+        }
+    }
+
+    /* Chinese needs 16x16 glyphs and only the VBE console draws them, so the
+     * page goes up in 640x480x32 and the text screen comes back afterwards. */
+    bool switched = false;
+    if (zh && !con.gfx_mode()) {
+        if (!enter_gfx(true)) {
+            con << "help: no VBE mode, the Chinese page needs the graphics console\n";
+            return;
+        }
+        switched = true;
+    }
+
     const int per_page = 8;
     const int pages = (kCommandCount + per_page - 1) / per_page;
 
     for (int page = 0; page < pages; ++page) {
         con.clear();
+        con.begin_batch();
         con.set_color(Console::LightCyan);
-        con << T("NovaOS shell commands", "NovaOS 命令列表")
-            << "  (" << (page + 1) << "/" << pages << ")\n";
+        if (zh) {
+            con << "NovaOS 命令列表   第 " << (page + 1) << " / " << pages << " 页\n";
+        } else {
+            con << "NovaOS shell commands  (" << (page + 1) << "/" << pages << ")\n";
+        }
         con.set_color(Console::DarkGray);
-        con << T("  click-free paging: 8 commands per screen", "  每屏 8 条，回车翻页")
-            << "\n\n";
+        if (zh) {
+            con << "  每屏 8 条，回车翻页。全系统只有这一页和桌面是中文\n\n";
+        } else {
+            con << "  8 commands per screen, [Enter] for the next one\n";
+            con << "  'help zh' shows the same list in Chinese (VBE console only)\n\n";
+        }
         con.set_color(Console::LightGray);
 
         int first = page * per_page;
@@ -361,19 +390,27 @@ void cmd_help(int, char**) {
             con << "  " << c.name;
             for (unsigned pad = kstd::display_width(c.name); pad < 11; ++pad) con << ' ';
             con.set_color(Console::DarkGray);
-            con << (g_lang == LANG_ZH ? c.desc_zh : c.desc) << "\n";
+            con << (zh ? c.desc_zh : c.desc) << "\n";
         }
         con.set_color(Console::LightGray);
 
         if (page + 1 < pages) {
             con << "\n";
             con.set_color(Console::Yellow);
-            con << T("[Enter] next page   [q] quit", "按回车继续下一页，按 q 退出");
+            con << (zh ? "[回车] 下一页   [q] 退出" : "[Enter] next page   [q] quit");
             con << "  ";
+            con.end_batch();
             int k = wait_key();
             con << "\n";
-            if (k == 'q' || k == 'Q' || k == KeyEsc || k == 3) return;
+            if (k == 'q' || k == 'Q' || k == KeyEsc || k == 3) break;
         }
+    }
+
+    con.end_batch();
+    if (switched) {
+        leave_gfx(true);
+        con << "help: Chinese page closed, back in the text shell\n";
+        return;
     }
     con << "\n";
     con.set_color(Console::LightGray);
@@ -395,7 +432,7 @@ void cmd_echo(int argc, char** argv) {
 void cmd_banner(int, char**);
 
 void cmd_ver(int, char**) {
-    con << "NovaOS 0.7\n";
+    con << "NovaOS 0.7.1\n";
     con << "  kernel   : 32-bit x86, freestanding C++ (" << __VERSION__ << ")\n";
     con << "  loaded at: 0x10000, end 0x";
     con.write_hex((uint32_t)&_kernel_end);
@@ -404,7 +441,8 @@ void cmd_ver(int, char**) {
     con << "  v0.3     : VBE linear fb, floppy, ATAPI+ISO9660, SB16 wav/mp3\n";
     con << "  v0.4     : help paging, JAFS (read/write), zh UI with 16x16 CJK font\n";
     con << "  v0.6     : double buffered framebuffer, 800x600x32, clean text restore,\n"
-           "  v0.7     : gui on / gui off desktop, app/ + system/ tree, boot emblem,\n";
+           "  v0.7     : gui on / gui off desktop, app/ + system/ tree, boot emblem,\n"
+           "  v0.7.1   : shell back to English; Chinese only in 'help zh' + desktop\n";
     con << "             71 KiB files via an indirect block, CRC-32 per file, real mtime\n";
 }
 
@@ -969,7 +1007,7 @@ void cmd_kbd(int, char**) {
 /* The VBE mode set clobbers the text buffer, so take a copy before switching. */
 static uint16_t g_text_snapshot[80 * 25];
 
-bool enter_gfx() {
+bool enter_gfx(bool quiet) {
     const VbeInfo& info = vbe_info();
     if (!info.available || info.mode == 0) {
         con << "gfx: no VBE mode 640x480x32 with a linear framebuffer\n";
@@ -995,22 +1033,26 @@ bool enter_gfx() {
     /* the mode switch wiped the screen: paint the text we had back onto the
      * framebuffer so the user still sees the banner and the prompt */
     con.replay_text_buffer(g_text_snapshot, 25);
-    con << "gfx: mode 0x";
+    if (!quiet) con << "gfx: mode 0x";
     con.write_hex(info.mode);
     con << " " << gfx.mode().width << "x" << gfx.mode().height << "x" << (int)gfx.mode().bpp
         << ", fb 0x";
-    con.write_hex(gfx.mode().fb);
-    con << ", " << (int)gfx.mode().cols << "x" << (int)gfx.mode().rows << " text cells\n";
+    if (!quiet) {
+        con.write_hex(gfx.mode().fb);
+        con << ", " << (int)gfx.mode().cols << "x" << (int)gfx.mode().rows << " text cells\n";
+    }
     return true;
 }
 
-void leave_gfx() {
+void leave_gfx(bool quiet) {
     if (!vbe_set_mode(0x03)) { con << "gfx: could not restore VGA text mode\n"; return; }
     con.use_gfx(false);
     con.blit_text(g_text_snapshot, 25);
-    con << "gfx: back to VGA text mode (font reloaded) [cell0=0x";
-    con.write_hex((uint32_t)*(volatile uint16_t*)0xB8000);
-    con << "]\n";
+    if (!quiet) {
+        con << "gfx: back to VGA text mode (font reloaded) [cell0=0x";
+        con.write_hex((uint32_t)*(volatile uint16_t*)0xB8000);
+        con << "]\n";
+    }
 }
 
 namespace {
@@ -1070,7 +1112,7 @@ void cmd_demo(int, char**) {
     gfx.clear(0x101820);
     for (int i = 0; i < 16; ++i)
         gfx.fill_rect(16 + i * 38, 24, 36, 40, Gfx::palette((uint8_t)i));
-    gfx.draw_text(2, 5, "NovaOS 0.7  windowed desktop, app/ + system/ tree", 0xFFFFFF, 0x101820);
+    gfx.draw_text(2, 5, "NovaOS 0.7.1  windowed desktop, app/ + system/ tree", 0xFFFFFF, 0x101820);
     gfx.draw_text(2, 6, "16-colour palette, rects, lines, 8x16 font", 0x9FE0FF, 0x101820);
     for (int i = 0; i < 40; ++i) {
         uint32_t c = ((uint32_t)(i * 6) << 16) | ((uint32_t)(255 - i * 6) << 8) | 0x60;
@@ -1466,7 +1508,7 @@ void execute(char* line, int depth) {
         con.set_color(Console::LightRed);
         con << "unknown command: " << argv[0] << "\n";
         con.set_color(Console::LightGray);
-        con << T("type 'help' for the command list\n", "输入 help 查看命令列表\n");
+        con << "type 'help' for the command list\n";
         return;
     }
     cmd->fn(argc, argv);
@@ -1560,54 +1602,16 @@ void cmd_sh(int argc, char** argv) {
 
 void banner() {
     con.set_color(Console::LightCyan);
-    if (g_lang == LANG_ZH) {
-        con << "  +--------------------------------------------------------------+\n"
-               "  |  NovaOS 0.7   一个自研的 32 位 x86 小操作系统                 |\n"
-               "  |  图形·软盘·光盘·声卡 · PS/2 · FAT12 · JAFS 自制文件系统       |\n"
-               "  |  输入 help 查看命令，输入 lang en 切回英文                   |\n"
-               "  +--------------------------------------------------------------+\n";
-    } else {
-        con << "  +--------------------------------------------------------------+\n"
-               "  |  NovaOS 0.7   a small x86 kernel with a C++ shell            |\n"
-               "  |  gfx / floppy / cd / sound - PS/2 - FAT12 - JAFS             |\n"
-               "  |  type 'help' to list commands      build " NOVA_BUILD_STAMP "          |\n"
-               "  +--------------------------------------------------------------+\n";
-    }
+    con << "  +--------------------------------------------------------------+\n"
+           "  |  NovaOS 0.7.1  a small x86 kernel with a C++ shell           |\n"
+           "  |  gfx / floppy / cd / sound - PS/2 - FAT12 - JAFS             |\n"
+           "  |  type 'help' to list commands      build " NOVA_BUILD_STAMP "          |\n"
+           "  +--------------------------------------------------------------+\n";
     con.set_color(Console::LightGray);
     con << "\n";
 }
 
 void cmd_banner(int, char**) { banner(); }
-
-void cmd_lang(int argc, char** argv) {
-    if (argc < 2) {
-        con << T("lang: current is English. usage: lang zh | lang en\n",
-                 "lang: 当前为中文。用法：lang zh | lang en\n");
-        con << T("  zh needs the graphics console (16x16 CJK font)\n",
-                 "  zh 需要图形控制台（16x16 中文字库）\n");
-        return;
-    }
-    Lang want = (kstd::strcmp(argv[1], "zh") == 0) ? LANG_ZH : LANG_EN;
-    char err[64] = {};
-    if (!set_language(want, err, sizeof(err))) {
-        con.set_color(Console::LightRed);
-        con << "lang: " << err << "\n";
-        con.set_color(Console::LightGray);
-        return;
-    }
-    /* a fresh screen: the mode switch leaves VGA leftovers behind */
-    con.clear();
-    if (want == LANG_ZH) {
-        con.set_color(Console::LightGreen);
-        con << "已经切换到中文界面。图形控制台 640x480x32，字形 16x16。\n";
-        con << "提示：输入 help 查看命令，每页 8 条。\n";
-    } else {
-        con.clear();
-        con.set_color(Console::LightGreen);
-        con << "Switched back to English (the console stays in graphics mode).\n";
-    }
-    con.set_color(Console::LightGray);
-}
 
 void shell_loop() {
     char line[kLineMax];
@@ -1626,6 +1630,9 @@ void shell_loop() {
         mouse.redraw();
     }
 }
+
+
+
 
 }  // namespace
 }  // namespace nova
