@@ -262,6 +262,23 @@ bool vbe_set_mode(uint16_t mode) {
     return dispi_read(kIdxEnable) == kEnableLfb;
 }
 
+uint32_t bios_int15_e801(uint32_t* low_kb, uint32_t* ext_kb) {
+    volatile uint16_t* w = reinterpret_cast<volatile uint16_t*>(kBiosRegs);
+    w[0] = 0xE801;              /* AX = function */
+    w[2] = 0; w[4] = 0; w[6] = 0;
+    *(volatile uint16_t*)(kBiosRegs + 0x18) = 0;   /* es */
+    *(volatile uint16_t*)(kBiosRegs + 0x1A) = 0;   /* ds */
+    *(volatile uint8_t*)(kBiosRegs + 0x30) = 0x15; /* vector */
+    vbe_bios_int10();
+    uint32_t ax = *(volatile uint16_t*)(kBiosRegs + 0x1C);
+    uint32_t bx = *(volatile uint16_t*)(kBiosRegs + 0x1E);
+    uint32_t cx = *(volatile uint16_t*)(kBiosRegs + 0x20);
+    if (ax & 0xFF00) return ax;
+    if (low_kb) *low_kb = bx;                       /* KB between 1 and 16 MiB */
+    if (ext_kb) *ext_kb = bx + cx * 64;             /* CX counts 64 KiB blocks */
+    return ax;
+}
+
 const VbeInfo& vbe_info() { return g_info; }
 uint16_t vbe_mode_id() { return g_info.mode; }
 

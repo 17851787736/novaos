@@ -5,7 +5,7 @@
 不需要 GRUB、不需要 nasm、不需要 libc，一条命令编译出可直接引导的 `novaos.img`，
 在 iOS/iPadOS 的 **UTM（QEMU）** 里启动。
 
-当前版本 **0.7.5**：**整块硬盘只剩一块 JAFS 分区，而且是唯一的可启动（活动）分区**。
+当前版本 **0.8**：**图形只重画变的那几块**。**整块硬盘只剩一块 JAFS 分区，而且是唯一的可启动（活动）分区**。
 FAT12 彻底从硬盘上消失（只剩软盘镜像里那个 1.44 MB 的 superfloppy 还用它），
 系统文件（`app/`、`system/`、`文档/`、`说明.TXT`）全部住在 JAFS 里；
 JAFS 从 1 MiB 长到 **7 MiB（14336 块）**，把原来空着的 3 MiB 也吃掉了；
@@ -60,6 +60,56 @@ MBR 条目打上 `0x80` 活动标志，DiskGenius 那种"没有活动扇区无�
 ![boot emblem](docs/screenshot-boot-emblem-07.png)
 
 ---
+
+## 0.8 图形变快：只刷脏的那几块
+
+0.7 之后桌面开始"微微吃力"，原因不是内存不够，而是 `present()` 每帧把 1.9 MB 的
+800×600×32 后备缓冲整屏拷进显存。0.8 把这条路换成**脏矩形刷新**：
+
+- 后备缓冲（`0x00400000`）旁边挂一张 16×16 像素的脏格位图（50×38 = 1900 格，约 1.9 KiB）；
+  `pixel / fill_rect / draw_char / draw_glyph16 / restore / clear / scroll_up` 每写一次就把覆盖到的格子标脏；
+- `present()` 只把脏格合并成连续矩形逐条 blit，写完清空脏位图，并把本次**字节数与矩形数**记下来；
+- 桌面侧另有一份"损坏矩形"列表：开窗、关窗、拖动、输入、翻页只把受影响的矩形交给
+  `paint()`，`paint()` 用 `set_clip()` 把整屏绘制裁到该矩形里重画，漏标就整屏兜底；
+- 顶栏时钟不再每秒重画整条，只在分钟变化时刷时间那 8 个字符格（`Rect{(g_w-50)/8*8-8, 0, 64, 16}`）。
+
+实测（QEMU 6.2，`-m 64`，IDE 第二通道主盘）：
+
+```text
+nova> fps
+desktop  : text mode
+frames   : 177 repaint(s) since the desktop opened
+presents : 422 present(s) total
+last blit: 2048 bytes in 2 rectangle(s)
+full frame: 1920000 bytes (800x600x32)  -> last frame was 0% of that
+```
+
+也就是一帧只搬 2 048 字节（整屏的 0.1%），静态桌面的开销基本只剩鼠标指针那一小块。
+
+`mem` 也重写了，顺带把"到底给了多少内存"摆到台面上：
+
+```text
+nova> mem
+ram      : cmos 0x30/31 = 64512 KiB above 1 MiB, 0x34/35 = 768 x 64 KiB above 16 MiB
+ram total: 64 MiB installed (BIOS-reported, same number the VM was started with)
+...
+backbuf  : 0x00400000 .. 0x009C2C00 (800x600x32, fixed physical)
+bss      : parked at 0x00200000 so it cannot touch the VGA window
+paging   : off - every byte above is identity mapped; extra RAM is
+           head-room for future buffers, not something we grow into yet
+```
+
+内存大小走 CMOS `0x30/0x31`（1 MiB 以上、单位 KiB，封顶 `0xFF00`）加 `0x34/0x35`（16 MiB 以上、64 KiB 块），
+不用 BIOS。原先试过 `int 15h / E801` 走实模式跳板，结果那次调用把内核卡死（shell 再也不打印），
+所以 `kernel/vbe.S` 里的跳板保留但只在 `int 10h` 路径上用，`E801` 撤掉。
+
+![desktop 08](docs/screenshot-desktop-08.png)
+
+![files window 08](docs/screenshot-files-08.png)
+
+![fps](docs/screenshot-fps-08.png)
+
+![mem](docs/screenshot-mem-08.png)
 
 ## 0.75 整盘只剩 JAFS：0.7.5 干了什么
 
@@ -379,7 +429,7 @@ qemu-system-i386 -m 64 -drive file=novaos.img,format=raw,if=ide,index=0 -boot or
 | `echo <text>` | 原样输出，支持双引号 |
 | `ver` | 版本、编译器、内核起止地址、构建时间 |
 | `uptime` | 节拍数与秒数（PIT 100 Hz） |
-| `mem` | 内核/堆/栈/VGA 内存布局 |
+| `mem` | CMOS 报的总内存 + 内核/堆/栈/后备缓冲布局 |
 | `cpu` | CPUID 厂商、品牌串、特性位 |
 | `dev` | 已驱动设备清单（含 ATA / FAT12 / PS2 aux） |
 | `date` | RTC 时间 + 星期（处理 BCD / 12 小时制 / 非法值） |
@@ -398,6 +448,7 @@ qemu-system-i386 -m 64 -drive file=novaos.img,format=raw,if=ide,index=0 -boot or
 | `kbd` | **8042 状态、扫描码计数、扫描是否使能；没输入时提示「强制 PS/2」** |
 | `mouse` | **IRQ 次数、包数、像素坐标、按键状态、初始化结果** |
 | `gfx [on\|off\|info]` | **切图形 640×480×32 / 回文本模式 / 打印模式与帧缓冲地址** |
+| `fps` | 刷新统计：上一帧搬了多少字节、合并成几个矩形 |
 | `demo` | **画 16 色调色条、文字、射线、方波、边框（验证绘制原语）** |
 | `font` | **铺一页 96 个 ASCII 字形（验证点阵字体）** |
 | `floppy` | **初始化 FDC、报告驱动器与 FAT12 superfloppy 挂载结果** |

@@ -40,6 +40,10 @@ bool vbe_init();
 /* Switches modes through the BIOS (real-mode trampoline). mode 0x03 = text. */
 bool vbe_set_mode(uint16_t mode);
 
+/* BIOS int 15h, E801: KB below 1 MiB and KB above 1 MiB.  Returns the raw AX
+ * (AH != 0 means the call was refused). */
+uint32_t bios_int15_e801(uint32_t* low_kb, uint32_t* ext_kb);
+
 const VbeInfo& vbe_info();
 uint16_t vbe_mode_id();
 

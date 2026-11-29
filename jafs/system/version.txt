@@ -1,1 +1,1 @@
-NovaOS 0.7.5
+NovaOS 0.8

@@ -324,7 +324,7 @@ def build(args):
         sys.exit(f"boot sector is {boot_size} bytes, limit 512")
 
     # --- kernel sources ---------------------------------------------
-    for name in ("entry.S", "irq.S"):
+    for name in ("entry.S", "irq.S", "vbe.S"):
         src = os.path.join(ROOT, "kernel", name)
         obj = os.path.join(BUILD, name.replace(".S", ".asm.o"))
         run(["gcc", "-m32", "-c", src, "-o", obj])

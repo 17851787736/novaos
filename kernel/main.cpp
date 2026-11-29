@@ -61,6 +61,7 @@ void cmd_echo(int argc, char** argv);
 void cmd_ver(int, char**);
 void cmd_uptime(int, char**);
 void cmd_mem(int, char**);
+void cmd_fps(int, char**);
 void cmd_cpu(int, char**);
 void cmd_dev(int, char**);
 void cmd_disk(int, char**);
@@ -116,7 +117,8 @@ const Command kCommands[] = {
     {"echo", "echo <text>", "print the given text", "原样输出文字", cmd_echo},
     {"ver", "ver", "kernel version and build info", "内核版本与构建信息", cmd_ver},
     {"uptime", "uptime", "ticks and seconds since boot", "开机以来的节拍与秒数", cmd_uptime},
-    {"mem", "mem", "kernel layout and heap usage", "内核内存布局与堆的使用", cmd_mem},
+    {"mem", "mem", "RAM map: BIOS total, kernel, heap, back buffer", "内存地图：BIOS 报的总内存、内核、堆、后备缓冲", cmd_mem},
+    {"fps", "fps", "framebuffer presenter stats (bytes/rects per frame)", "刷新统计：每帧拷贝字节数与矩形数", cmd_fps},
     {"cpu", "cpu", "CPUID vendor and brand string", "CPUID 厂商与型号", cmd_cpu},
     {"dev", "dev", "devices this kernel drives", "本内核驱动的设备清单", cmd_dev},
     {"disk", "disk", "block device backend and probe result", "块设备后端与探测结果", cmd_disk},
@@ -432,7 +434,7 @@ void cmd_echo(int argc, char** argv) {
 void cmd_banner(int, char**);
 
 void cmd_ver(int, char**) {
-    con << "NovaOS 0.7.5\n";
+    con << "NovaOS 0.8\n";
     con << "  kernel   : 32-bit x86, freestanding C++ (" << __VERSION__ << ")\n";
     con << "  loaded at: 0x10000, end 0x";
     con.write_hex((uint32_t)&_kernel_end);
@@ -446,6 +448,8 @@ void cmd_ver(int, char**) {
     con << "  v0.7.5   : JAFS owns the whole 7 MiB disk as the single active 0x4A\n"
            "             partition, no FAT12 payload, 4-block bitmap, double indirect\n"
            "             -> files up to 8 MiB, CRC-32 per file, real mtime\n";
+    con << "  v0.8     : partial-screen presenter - only 16x16 cells that changed are\n"
+           "             copied, clock repaints 8 cells, 'fps' + 'mem' show the numbers\n";
 }
 
 void cmd_uptime(int, char**) {
@@ -454,8 +458,34 @@ void cmd_uptime(int, char**) {
     con << "  timer: PIT channel 0 @ 100 Hz, IRQ0\n";
 }
 
+uint8_t cmos_read(uint8_t reg) {
+    hw::outb(0x70, (uint8_t)(0x80 | reg)); /* select register, NMI off while reading */
+    hw::io_wait();
+    uint8_t v = hw::inb(0x71);
+    hw::outb(0x70, 0x00);
+    return v;
+}
+
 void cmd_mem(int, char**) {
     uint32_t heap_end = (uint32_t)g_heap + kHeapSize;
+    /* BIOS int 15h/E801 in a real-mode trampoline hung this kernel, so the RAM
+     * size is read from the CMOS bytes the firmware fills in:
+     * 0x30/0x31 = KiB above 1 MiB (up to 16 MiB), 0x34/0x35 = 64 KiB blocks
+     * above 16 MiB. */
+    uint32_t ext_kb = ((uint32_t)cmos_read(0x31) << 8) | cmos_read(0x30);
+    uint32_t above_blocks = ((uint32_t)cmos_read(0x35) << 8) | cmos_read(0x34);
+    /* 0x30/31 already counts everything above 1 MiB and saturates at 0xFF00
+     * (16 MiB); only when it is saturated does 0x34/35 carry the rest. */
+    uint32_t total_kb = 1024 + ext_kb;
+    if (ext_kb >= 0xFF00 && above_blocks) total_kb += above_blocks * 64;
+    con << "ram      : cmos 0x30/31 = " << ext_kb << " KiB above 1 MiB, 0x34/35 = "
+        << above_blocks << " x 64 KiB above 16 MiB\n";
+    if (ext_kb || above_blocks) {
+        con << "ram total: " << (int)(total_kb / 1024) << " MiB installed "
+               "(BIOS-reported, same number the VM was started with)\n";
+    } else {
+        con << "ram total: cmos not filled by this firmware - run the VM and compare\n";
+    }
     con << "kernel   : 0x00010000 .. 0x";
     con.write_hex((uint32_t)&_kernel_end);
     con << "\n";
@@ -466,7 +496,22 @@ void cmd_mem(int, char**) {
     con << "  (" << (kHeapSize / 1024) << " KiB, bump allocator)\n";
     con << "heap used: " << g_heap_used << " bytes\n";
     con << "stack    : 0x00800000 (grows down)\n";
+    con << "backbuf  : 0x00400000 .. 0x009C2C00 (800x600x32, fixed physical)\n";
+    con << "bss      : parked at 0x00200000 so it cannot touch the VGA window\n";
+    con << "paging   : off - every byte above is identity mapped; extra RAM is\n"
+           "           head-room for future buffers, not something we grow into yet\n";
     con << "vga      : 0x000B8000 (" << Console::WIDTH << "x" << Console::HEIGHT << " cells)\n";
+}
+
+void cmd_fps(int, char**) {
+    con << "desktop  : " << (gui::running() ? "open" : "text mode") << "\n";
+    con << "frames   : " << gui::frames() << " repaint(s) since the desktop opened\n";
+    con << "presents : " << gfx.presents() << " present(s) total\n";
+    con << "last blit: " << gfx.last_bytes() << " bytes in " << gfx.last_rects()
+        << " rectangle(s)\n";
+    uint32_t full = (uint32_t)gfx.mode().width * gfx.mode().height * 4u;
+    con << "full frame: " << full << " bytes (800x600x32)  -> last frame was "
+        << (full ? (int)(gfx.last_bytes() * 100u / full) : 0) << "% of that\n";
 }
 
 void cmd_cpu(int, char**) {
@@ -601,14 +646,6 @@ void cmd_dev(int, char**) {
 }
 
 /* Read one CMOS RTC register, waiting out any update cycle. */
-uint8_t cmos_read(uint8_t reg) {
-    hw::outb(0x70, (uint8_t)(0x80 | reg)); /* select register, NMI off while reading */
-    hw::io_wait();
-    uint8_t v = hw::inb(0x71);
-    hw::outb(0x70, 0x00);
-    return v;
-}
-
 uint8_t bcd_to_bin(uint8_t v) {
     return (uint8_t)((v & 0x0F) + ((v >> 4) * 10));
 }
@@ -1189,7 +1226,7 @@ void cmd_demo(int, char**) {
     gfx.clear(0x101820);
     for (int i = 0; i < 16; ++i)
         gfx.fill_rect(16 + i * 38, 24, 36, 40, Gfx::palette((uint8_t)i));
-    gfx.draw_text(2, 5, "NovaOS 0.7.5  windowed desktop, app/ + system/ tree", 0xFFFFFF, 0x101820);
+    gfx.draw_text(2, 5, "NovaOS 0.8  windowed desktop, app/ + system/ tree", 0xFFFFFF, 0x101820);
     gfx.draw_text(2, 6, "16-colour palette, rects, lines, 8x16 font", 0x9FE0FF, 0x101820);
     for (int i = 0; i < 40; ++i) {
         uint32_t c = ((uint32_t)(i * 6) << 16) | ((uint32_t)(255 - i * 6) << 8) | 0x60;
@@ -1680,7 +1717,7 @@ void cmd_sh(int argc, char** argv) {
 void banner() {
     con.set_color(Console::LightCyan);
     con << "  +--------------------------------------------------------------+\n"
-           "  |  NovaOS 0.7.5  a small x86 kernel with a C++ shell           |\n"
+           "  |  NovaOS 0.8  a small x86 kernel with a C++ shell           |\n"
            "  |  gfx / floppy / cd / sound - PS/2 - FAT12 - JAFS             |\n"
            "  |  type 'help' to list commands      build " NOVA_BUILD_STAMP "          |\n"
            "  +--------------------------------------------------------------+\n";

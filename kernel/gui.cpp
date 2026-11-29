@@ -1,6 +1,6 @@
 /* Extra glyphs baked into the 16x16 font because they appear as file names
  * on disk: 文档 说明 示例 中文 文件管理器 终端 桌面 应用 系统 */
-/* NovaOS 0.7.5 desktop.
+/* NovaOS 0.8 desktop.
  *
  * One framebuffer, one back buffer, no allocations: the desktop owns the
  * screen while it runs and re-draws everything on any event.  Windows are
@@ -76,6 +76,66 @@ Rect g_icon_files, g_icon_term, g_btn_files, g_btn_term, g_btn_exit, g_btn_power
 int g_w = 800, g_h = 600;
 const int kTopBar = 26;
 const int kTaskBar = 30;
+
+/* ---------------------------------------------------------------- */
+/* damage list: 0.8 repaints only what changed                       */
+/* ---------------------------------------------------------------- */
+const int kMaxDamage = 12;
+Rect g_dmg[kMaxDamage];
+int g_dmg_n = 0;
+
+Rect clip_screen(Rect r) {
+    if (r.x < 0) { r.w += r.x; r.x = 0; }
+    if (r.y < 0) { r.h += r.y; r.y = 0; }
+    if (r.x + r.w > g_w) r.w = g_w - r.x;
+    if (r.y + r.h > g_h) r.h = g_h - r.y;
+    if (r.w < 0) r.w = 0;
+    if (r.h < 0) r.h = 0;
+    return r;
+}
+
+Rect united(const Rect& a, const Rect& b) {
+    int x0 = a.x < b.x ? a.x : b.x;
+    int y0 = a.y < b.y ? a.y : b.y;
+    int x1 = (a.x + a.w > b.x + b.w) ? a.x + a.w : b.x + b.w;
+    int y1 = (a.y + a.h > b.y + b.h) ? a.y + a.h : b.y + b.h;
+    return Rect{x0, y0, x1 - x0, y1 - y0};
+}
+
+bool overlaps(const Rect& a, const Rect& b) {
+    return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+}
+
+void damage(const Rect& in) {
+    Rect r = clip_screen(in);
+    if (r.w <= 0 || r.h <= 0) return;
+    for (int i = 0; i < g_dmg_n; ++i) {
+        if (!overlaps(g_dmg[i], r)) continue;
+        g_dmg[i] = united(g_dmg[i], r);
+        /* the union may now swallow the neighbours too: merge again */
+        for (int j = 0; j < g_dmg_n; ++j) {
+            if (j == i || !overlaps(g_dmg[j], g_dmg[i])) continue;
+            g_dmg[i] = united(g_dmg[i], g_dmg[j]);
+            g_dmg[j] = g_dmg[--g_dmg_n];
+            j = -1;
+        }
+        return;
+    }
+    if (g_dmg_n < kMaxDamage) { g_dmg[g_dmg_n++] = r; return; }
+    g_dmg[0] = Rect{0, 0, g_w, g_h};      /* list full: just repaint everything */
+    g_dmg_n = 1;
+}
+
+void damage_all() {
+    g_dmg[0] = Rect{0, 0, g_w, g_h};
+    g_dmg_n = 1;
+}
+
+Rect win_rect(int idx) {
+    Rect r = g_win[idx].r;
+    if (!g_win[idx].open) return Rect{0, 0, 0, 0};
+    return Rect{r.x - 2, r.y - 2, r.w + 8, r.h + 8};   /* cover the 3 px shadow */
+}
 
 /* ---------------------------------------------------------------- */
 /* small helpers                                                     */
@@ -167,7 +227,7 @@ void draw_wallpaper() {
         gfx.draw_text(px / 8, py, wm[i], wm_color, wall_rgb(py * 16));
     }
     int py = (g_h / 2 + 60) / 16;
-    gfx.draw_text((g_w - 80) / 16, py, "NovaOS 0.7.5", 0x28486A, wall_rgb(py * 16));
+    gfx.draw_text((g_w - 80) / 16, py, "NovaOS 0.8", 0x28486A, wall_rgb(py * 16));
 }
 
 void draw_logo_mark(int x, int y, int s, uint32_t bg) {
@@ -187,7 +247,7 @@ void draw_topbar() {
     gfx.fill_rect(0, 0, g_w, kTopBar, kBar);
     gfx.fill_rect(0, kTopBar - 1, g_w, 1, kBarLine);
     gfx.draw_char(1, 0, 'N', kAccent, kBar);
-    gfx.draw_text(2, 0, "NovaOS 0.7.5", kText, kBar);
+    gfx.draw_text(2, 0, "NovaOS 0.8", kText, kBar);
     put_utf8(14 * 8, 0, "桌面", kDim, kBar);
 
     int min = 0;
@@ -291,9 +351,7 @@ void draw_window(int idx) {
     }
 }
 
-void draw_all() {
-    if (!gfx.active()) return;
-    mouse.hide();
+void paint_region() {
     draw_wallpaper();
     draw_icon(g_icon_files, KFiles, "文件管理器");
     draw_icon(g_icon_term, KTerm, "终端");
@@ -301,9 +359,28 @@ void draw_all() {
     draw_window(KTerm);
     draw_topbar();
     draw_taskbar();
+}
+
+/* Repaint every damaged rectangle with the clip set to it, then let the
+ * damage map inside Gfx decide which pixels actually reach the framebuffer. */
+void paint() {
+    if (!gfx.active()) return;
+    mouse.hide();
+    for (int i = 0; i < g_dmg_n; ++i) {
+        Rect r = g_dmg[i];
+        gfx.set_clip(r.x, r.y, r.w, r.h);
+        paint_region();
+    }
+    gfx.clear_clip();
+    g_dmg_n = 0;
     gfx.present();
     ++g_frames;
     mouse.redraw();
+}
+
+void draw_all() {
+    damage_all();
+    paint();
 }
 
 /* ---------------------------------------------------------------- */
@@ -334,6 +411,8 @@ void term_ls(const char* path) {
     }
 }
 
+void open_win(int idx);
+
 void run_line() {
     g_input[g_input_n] = 0;
     char cmd[80];
@@ -356,15 +435,15 @@ void run_line() {
         return;
     }
     if (kstd::strcmp(cmd, "ver") == 0) {
-        term_echo("NovaOS 0.7.5  桌面终端  (内核 0.7.5, 800x600)");
+        term_echo("NovaOS 0.8  桌面终端  (内核 0.8, 800x600)");
         return;
     }
     if (kstd::strcmp(cmd, "ls") == 0) { term_ls("/"); return; }
     if (kstd::strcmp(cmd, "app") == 0) { term_ls("/app"); return; }
     if (kstd::strcmp(cmd, "system") == 0) { term_ls("/system"); return; }
     if (kstd::strcmp(cmd, "clear") == 0) { g_term_n = 0; return; }
-    if (kstd::strcmp(cmd, "files") == 0) { g_win[KFiles].open = true; return; }
-    if (kstd::strcmp(cmd, "term") == 0) { g_win[KTerm].open = true; return; }
+    if (kstd::strcmp(cmd, "files") == 0) { open_win(KFiles); return; }
+    if (kstd::strcmp(cmd, "term") == 0) { open_win(KTerm); return; }
     if (cmd[0] == 0) return;
     char msg[80];
     kstd::copy(msg, "  未知命令：", sizeof(msg));
@@ -399,12 +478,18 @@ void open_win(int idx) {
     if (idx == KFiles) g_win[idx].r = Rect{152, 96, 328, 240};
     else g_win[idx].r = Rect{216, 160, 464, 304};
     g_win[idx].r.y &= ~15;
+    damage(win_rect(idx));
 }
 
 bool click(int px, int py) {
     /* close buttons first, then title bars, then everything else */
     for (int i = 0; i < 2; ++i) {
-        if (close_button(i, px, py)) { g_win[i].open = false; return true; }
+        if (close_button(i, px, py)) {
+            damage(win_rect(i));
+            g_win[i].open = false;
+            damage(win_rect(i));
+            return true;
+        }
     }
     for (int i = 0; i < 2; ++i) {
         Window& w = g_win[i];
@@ -423,6 +508,7 @@ bool click(int px, int py) {
 void drag_to(int px, int py) {
     if (!g_dragging || g_drag_win < 0) return;
     Window& w = g_win[g_drag_win];
+    Rect before = win_rect(g_drag_win);
     int nx = px - g_grab_x, ny = py - g_grab_y;
     if (nx < 0) nx = 0;
     if (ny < kTopBar) ny = kTopBar;
@@ -431,6 +517,8 @@ void drag_to(int px, int py) {
     if (nx + w.r.w > g_w) nx = g_w - w.r.w;
     if (ny + w.r.h > g_h - kTaskBar) ny = g_h - kTaskBar - w.r.h;
     w.r.x = nx; w.r.y = ny;
+    damage(before);                 /* erase the pixels the window just left */
+    damage(win_rect(g_drag_win));
 }
 
 void layout() {
@@ -447,7 +535,8 @@ void layout() {
     g_term_n = 0;
     g_input_n = 0;
     g_input[0] = 0;
-    append_line("NovaOS 0.7.5 桌面终端");
+    damage_all();
+    append_line("NovaOS 0.8 桌面终端");
     append_line("可用：help ver ls app system files term clear");
     append_line("输入 gui off 关闭桌面，回到文本终端");
 }
@@ -464,19 +553,31 @@ bool run(int open_mask) {
     if (open_mask & kOpenTerm) open_win(KTerm);
     draw_all();
     bool prev_left = mouse.state().left;
+    int last_min = -1;
+    Rect clock = Rect{(g_w - 50) / 8 * 8 - 8, 0, 64, 16};
     for (;;) {
         mouse.poll();
         bool dirty = false;
         int k;
-        while ((k = kbd.get()) != KeyNone) dirty |= key(k);
+        while ((k = kbd.get()) != KeyNone) {
+            if (key(k)) { dirty = true; damage(win_rect(KTerm)); }
+        }
         bool left = mouse.state().left;
         int mx = mouse.state().x, my = mouse.state().y;
         if (left && !prev_left) dirty |= click(mx, my);
         else if (left && prev_left && g_dragging) { drag_to(mx, my); dirty = true; }
         if (!left && prev_left) { g_dragging = false; g_drag_win = -1; }
         prev_left = left;
+
+        /* only the clock glyph cells are repainted, once a minute */
+        int now_min = 0;
+        uint32_t hh = rtc_hour_min(&now_min);
+        if (hh > 23) hh %= 24;
+        int stamp = (int)(hh * 60 + (now_min > 59 ? 59 : now_min));
+        if (stamp != last_min) { last_min = stamp; damage(clock); dirty = true; }
+
         if (g_exit) break;
-        if (dirty) draw_all();
+        if (dirty) paint();
         asm volatile("sti; hlt");
     }
     g_exit = false;
