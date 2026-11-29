@@ -205,6 +205,11 @@ void Keyboard::handle_scancode(uint8_t code) {
         return;
     }
 
+    /* ESC arrives as scan code 0x01.  The old table mapped it to the ASCII
+     * control byte 27, which the shell never treated as a key: the desktop
+     * could not be closed with Esc at all.  Push the real key code instead. */
+    if (make == 0x01) { push(KeyEsc); return; }
+
     /* Numpad block 0x47..0x53 behaves as digits with Num Lock, otherwise as
      * cursor navigation.  Mapping them explicitly kills the "numpad garbage"
      * bug of 0.1. */

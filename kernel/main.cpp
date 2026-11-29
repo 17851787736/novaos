@@ -434,7 +434,7 @@ void cmd_echo(int argc, char** argv) {
 void cmd_banner(int, char**);
 
 void cmd_ver(int, char**) {
-    con << "NovaOS 0.8\n";
+    con << "NovaOS 0.9\n";
     con << "  kernel   : 32-bit x86, freestanding C++ (" << __VERSION__ << ")\n";
     con << "  loaded at: 0x10000, end 0x";
     con.write_hex((uint32_t)&_kernel_end);
@@ -450,6 +450,8 @@ void cmd_ver(int, char**) {
            "             -> files up to 8 MiB, CRC-32 per file, real mtime\n";
     con << "  v0.8     : partial-screen presenter - only 16x16 cells that changed are\n"
            "             copied, clock repaints 8 cells, 'fps' + 'mem' show the numbers\n";
+    con << "  v0.9     : keyboard focus + raise on click, file manager walks into\n"
+           "             directories, third window views file contents, scrollbars\n";
 }
 
 void cmd_uptime(int, char**) {
@@ -1226,7 +1228,7 @@ void cmd_demo(int, char**) {
     gfx.clear(0x101820);
     for (int i = 0; i < 16; ++i)
         gfx.fill_rect(16 + i * 38, 24, 36, 40, Gfx::palette((uint8_t)i));
-    gfx.draw_text(2, 5, "NovaOS 0.8  windowed desktop, app/ + system/ tree", 0xFFFFFF, 0x101820);
+    gfx.draw_text(2, 5, "NovaOS 0.9  windowed desktop, app/ + system/ tree", 0xFFFFFF, 0x101820);
     gfx.draw_text(2, 6, "16-colour palette, rects, lines, 8x16 font", 0x9FE0FF, 0x101820);
     for (int i = 0; i < 40; ++i) {
         uint32_t c = ((uint32_t)(i * 6) << 16) | ((uint32_t)(255 - i * 6) << 8) | 0x60;
@@ -1717,7 +1719,7 @@ void cmd_sh(int argc, char** argv) {
 void banner() {
     con.set_color(Console::LightCyan);
     con << "  +--------------------------------------------------------------+\n"
-           "  |  NovaOS 0.8  a small x86 kernel with a C++ shell           |\n"
+           "  |  NovaOS 0.9  a small x86 kernel with a C++ shell           |\n"
            "  |  gfx / floppy / cd / sound - PS/2 - FAT12 - JAFS             |\n"
            "  |  type 'help' to list commands      build " NOVA_BUILD_STAMP "          |\n"
            "  +--------------------------------------------------------------+\n";
@@ -1787,7 +1789,7 @@ static void boot_emblem() {
     con << "\n";
     for (int i = 0; i < 5; ++i) con << "     " << art[i] << "\n";
     con.set_color(Console::Cyan);
-    con << "     " << "N O V A   O S   0 . 7   /   x 8 6   k e r n e l" << "\n";
+    con << "     " << "N O V A   O S   0 . 9   /   x 8 6   k e r n e l" << "\n";
     con.set_color(Console::DarkGray);
     con << "     " << "================================================" << "\n";
     con.set_color(Console::LightGray);

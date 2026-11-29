@@ -1,11 +1,12 @@
 /* Extra glyphs baked into the 16x16 font because they appear as file names
  * on disk: 文档 说明 示例 中文 文件管理器 终端 桌面 应用 系统 */
-/* NovaOS 0.8 desktop.
+/* NovaOS 0.9 desktop.
  *
  * One framebuffer, one back buffer, no allocations: the desktop owns the
- * screen while it runs and re-draws everything on any event.  Windows are
- * plain structs; the file manager reads the real JAFS tree, the terminal runs
- * a handful of built-ins of its own. */
+ * screen while it runs and repaints only the rectangles that changed (0.8).
+ * 0.9 adds a keyboard focus: clicking a window raises it and gives it the
+ * keys, the file manager can walk into directories and open files, and a
+ * third window (the viewer) shows what a file actually contains. */
 #include "gui.hpp"
 #include "gfx.hpp"
 #include "console.hpp"
@@ -39,6 +40,7 @@ const uint32_t kIconFg  = 0x39E1C2;
 const uint32_t kWinBg   = 0x122636;
 const uint32_t kWinBody = 0x0E1E2C;
 const uint32_t kTitleBar= 0x1B4159;
+const uint32_t kTitleIdle= 0x122B3B;
 const uint32_t kClose   = 0xD9534F;
 const uint32_t kBtn     = 0x17364C;
 
@@ -47,14 +49,40 @@ struct Rect {
     bool inside(int px, int py) const { return px >= x && py >= y && px < x + w && py < y + h; }
 };
 
-enum Kind { KFiles = 0, KTerm = 1 };
+enum Kind { KFiles = 0, KTerm = 1, KViewer = 2, kWinCount = 3 };
 
 struct Window {
     bool open = false;
     Rect r = {0, 0, 0, 0};
+    int sel = 0;          /* file manager: selected row */
+    int top = 0;          /* file manager / viewer: first visible row */
 };
 
-Window g_win[2];
+Window g_win[kWinCount];
+
+/* stacking order, bottom first; the top one owns the keyboard.  -1 = desktop */
+int g_z[kWinCount] = {KFiles, KTerm, KViewer};
+int g_focus = -1;
+
+/* ---- file manager: current directory and a cached listing ---- */
+const int kMaxEnt = 40;
+char g_dir[72] = "/";
+bool g_up = false;                 /* there is a synthetic ".." row on top */
+JafsStat g_ent[kMaxEnt];
+int g_ent_n = 0;
+bool g_ent_dirty = true;
+
+/* ---- viewer: the file's bytes plus a wrapped line index ---- */
+const int kViewMax = 8192;
+const int kViewLines = 300;
+uint8_t g_vbuf[kViewMax];
+uint32_t g_vsize = 0;
+uint32_t g_vtotal = 0;         /* the file's real size on disk */
+char g_vname[64] = "";
+struct VLine { uint32_t off; uint16_t len; };
+VLine g_vline[kViewLines];
+int g_vline_n = 0;
+int g_vcols = 60;
 bool g_exit = false;
 unsigned g_frames = 0;
 
@@ -135,6 +163,138 @@ Rect win_rect(int idx) {
     Rect r = g_win[idx].r;
     if (!g_win[idx].open) return Rect{0, 0, 0, 0};
     return Rect{r.x - 2, r.y - 2, r.w + 8, r.h + 8};   /* cover the 3 px shadow */
+}
+
+void load_dir();
+void go_up();
+void open_entry(int i);
+void open_viewer(const char* path, const char* name, uint32_t size);
+void load_viewer(const char* path, const char* name, uint32_t size);
+
+int stack_pos(int idx) {
+    for (int i = 0; i < kWinCount; ++i) if (g_z[i] == idx) return i;
+    return kWinCount - 1;
+}
+
+/* Give a window the keyboard and put it on top.  Raising changes pixels only
+ * inside the raised window's own rectangle, so that is all we repaint. */
+void focus_win(int idx) {
+    if (idx < 0 || idx >= kWinCount) return;
+    if (g_focus != idx && g_focus >= 0 && g_win[g_focus].open) {
+        Window& o = g_win[g_focus];
+        damage(Rect{o.r.x, o.r.y, o.r.w, 20});          /* old title bar */
+    }
+    g_focus = idx;
+    int i = stack_pos(idx);
+    if (i != kWinCount - 1) {          /* restacking changes overlap everywhere */
+        for (; i + 1 < kWinCount; ++i) g_z[i] = g_z[i + 1];
+        g_z[kWinCount - 1] = idx;
+        damage_all();
+    } else if (g_win[idx].open) {
+        damage(win_rect(idx));
+    }
+}
+
+int disp_count() { return g_ent_n + (g_up ? 1 : 0); }
+
+const JafsStat* disp_at(int i) {
+    int k = i - (g_up ? 1 : 0);
+    if (k < 0 || k >= g_ent_n) return 0;
+    return &g_ent[k];
+}
+
+void join_path(char* out, int cap, const char* dir, const char* name) {
+    kstd::copy(out, dir, cap);
+    if (kstd::strcmp(dir, "/") != 0) kstd::append_str(out, "/", cap);
+    kstd::append_str(out, name, cap);
+}
+
+void load_dir() {
+    g_ent_n = 0;
+    g_up = (kstd::strcmp(g_dir, "/") != 0);
+    int n = 0;
+    if (jafs.mounted() && jafs.list_dir(g_dir, g_ent, kMaxEnt, &n) && n > 0)
+        g_ent_n = n > kMaxEnt ? kMaxEnt : n;
+    g_ent_dirty = false;
+    Window& w = g_win[KFiles];
+    int cnt = disp_count();
+    if (w.sel >= cnt) w.sel = cnt > 0 ? cnt - 1 : 0;
+    if (w.sel < 0) w.sel = 0;
+}
+
+void go_up() {
+    if (kstd::strcmp(g_dir, "/") == 0) return;
+    int n = (int)kstd::strlen(g_dir);
+    while (n > 0 && g_dir[n - 1] != '/') --n;
+    if (n <= 1) { g_dir[0] = '/'; g_dir[1] = 0; }
+    else g_dir[n - 1] = 0;
+    load_dir();
+    g_win[KFiles].sel = 0;
+    g_win[KFiles].top = 0;
+}
+
+void open_entry(int i) {
+    if (g_up && i == 0) { go_up(); return; }
+    const JafsStat* e = disp_at(i);
+    if (!e) return;
+    char path[72];
+    join_path(path, sizeof(path), g_dir, e->name);
+    if (e->type == 2) {
+        kstd::copy(g_dir, path, sizeof(g_dir));
+        load_dir();
+        g_win[KFiles].sel = 0;
+        g_win[KFiles].top = 0;
+        return;
+    }
+    open_viewer(path, e->name, e->size);
+}
+
+/* Wrap the file into lines that fit the window: cut at '\n', and hard-wrap
+ * once the cell budget is used up (a wide glyph costs two cells). */
+void load_viewer(const char* path, const char* name, uint32_t size) {
+    g_vsize = 0;
+    g_vline_n = 0;
+    g_vtotal = size;
+    kstd::copy(g_vname, name, sizeof(g_vname));
+    if (!jafs.read_file(path, g_vbuf, kViewMax, &g_vsize)) g_vsize = 0;
+    Window& w = g_win[KViewer];
+    g_vcols = (w.r.w - 32) / 8;          /* keep a margin off the frame */
+    if (g_vcols < 8) g_vcols = 8;
+    uint32_t i = 0;
+    while (i < g_vsize && g_vline_n < kViewLines) {
+        uint32_t start = i, brk = i;     /* brk: last space we could break at */
+        int cells = 0;
+        while (i < g_vsize && g_vbuf[i] != '\n') {
+            unsigned char c = g_vbuf[i];
+            int step = 1, add = 1;
+            if (c >= 0xF0) { step = 4; add = 2; }
+            else if (c >= 0xE0) { step = 3; add = 2; }
+            else if (c >= 0xC0) { step = 2; add = 2; }
+            if (cells + add > g_vcols) break;
+            cells += add;
+            i += (uint32_t)step;
+            if (c == ' ') brk = i;       /* break after the space, not inside a word */
+            if (i > g_vsize) { i = g_vsize; break; }
+        }
+        if (i < g_vsize && g_vbuf[i] != '\n' && brk > start) i = brk;
+        g_vline[g_vline_n].off = start;
+        g_vline[g_vline_n].len = (uint16_t)(i - start);
+        ++g_vline_n;
+        if (i < g_vsize && g_vbuf[i] == '\n') ++i;
+    }
+    w.top = 0;
+}
+
+void open_viewer(const char* path, const char* name, uint32_t size) {
+    Window& w = g_win[KViewer];
+    if (!w.open) {
+        w.open = true;
+        w.r = Rect{120, 96, 560, 368};
+        w.r.x &= ~7; w.r.y &= ~15;      /* text is drawn in 8x16 cells */
+    }
+    load_viewer(path, name, size);
+    focus_win(KViewer);
+    damage(win_rect(KViewer));
 }
 
 /* ---------------------------------------------------------------- */
@@ -227,7 +387,7 @@ void draw_wallpaper() {
         gfx.draw_text(px / 8, py, wm[i], wm_color, wall_rgb(py * 16));
     }
     int py = (g_h / 2 + 60) / 16;
-    gfx.draw_text((g_w - 80) / 16, py, "NovaOS 0.8", 0x28486A, wall_rgb(py * 16));
+    gfx.draw_text((g_w - 80) / 16, py, "NovaOS 0.9", 0x28486A, wall_rgb(py * 16));
 }
 
 void draw_logo_mark(int x, int y, int s, uint32_t bg) {
@@ -247,7 +407,7 @@ void draw_topbar() {
     gfx.fill_rect(0, 0, g_w, kTopBar, kBar);
     gfx.fill_rect(0, kTopBar - 1, g_w, 1, kBarLine);
     gfx.draw_char(1, 0, 'N', kAccent, kBar);
-    gfx.draw_text(2, 0, "NovaOS 0.8", kText, kBar);
+    gfx.draw_text(2, 0, "NovaOS 0.9", kText, kBar);
     put_utf8(14 * 8, 0, "桌面", kDim, kBar);
 
     int min = 0;
@@ -278,10 +438,12 @@ void draw_taskbar() {
     gfx.fill_rect(0, y, g_w, 1, kBarLine);
     g_btn_files = Rect{6, y + 4, 96, 22};
     g_btn_term = Rect{108, y + 4, 96, 22};
-    gfx.fill_rect(g_btn_files.x, g_btn_files.y, g_btn_files.w, g_btn_files.h, kBtn);
-    gfx.fill_rect(g_btn_term.x, g_btn_term.y, g_btn_term.w, g_btn_term.h, kBtn);
-    put_utf8(g_btn_files.x + 10, g_btn_files.y + 3, "文件管理器", kText, kBtn);
-    put_utf8(g_btn_term.x + 26, g_btn_term.y + 3, "终端", kText, kBtn);
+    uint32_t bf = (g_focus == KFiles) ? 0x1B4159 : kBtn;
+    uint32_t bt = (g_focus == KTerm) ? 0x1B4159 : kBtn;
+    gfx.fill_rect(g_btn_files.x, g_btn_files.y, g_btn_files.w, g_btn_files.h, bf);
+    gfx.fill_rect(g_btn_term.x, g_btn_term.y, g_btn_term.w, g_btn_term.h, bt);
+    put_utf8(g_btn_files.x + 10, g_btn_files.y + 3, "文件管理器", kText, (g_focus == KFiles) ? 0x1B4159 : kBtn);
+    put_utf8(g_btn_term.x + 26, g_btn_term.y + 3, "终端", kText, (g_focus == KTerm) ? 0x1B4159 : kBtn);
     put_utf8(g_w - 200, y + 7, "单击快捷方式打开", kDim, kBar);
 }
 
@@ -305,17 +467,50 @@ void draw_icon(const Rect& r, int kind, const char* label) {
     center_utf8(r.x + r.w / 2, r.y + r.h + 6, label, kText, kWall);
 }
 
+int u2s(char* dst, uint32_t v) {
+    char rev[12];
+    int n = 0, k = 0;
+    if (v == 0) { dst[k++] = '0'; return k; }
+    while (v > 0) { rev[n++] = (char)('0' + (int)(v % 10)); v /= 10; }
+    while (n) dst[k++] = rev[--n];
+    return k;
+}
+
+void size_text(char* out, int cap, uint32_t v) {
+    char num[20];
+    int k = 0;
+    if (v >= 1024) {
+        uint32_t kk = v / 1024, rem = (v % 1024) * 10 / 1024;
+        k = u2s(num, kk);
+        num[k++] = '.';
+        num[k++] = (char)('0' + (int)rem);
+        num[k++] = 'K';
+    } else {
+        k = u2s(num, v);
+        num[k++] = 'B';
+    }
+    num[k] = 0;
+    kstd::copy(out, num, cap);
+}
+
+int files_rows(Window& w) {
+    int rows = (w.r.y + w.r.h - 8 - (w.r.y + 40)) / 16;
+    return rows < 1 ? 1 : rows;
+}
+
 void draw_window(int idx) {
     Window& w = g_win[idx];
     if (!w.open) return;
     Rect& r = w.r;
+    bool active = (idx == g_focus);
     gfx.fill_rect(r.x + 3, r.y + 3, r.w, r.h, 0x081A26);      /* drop shadow */
     gfx.fill_rect(r.x, r.y, r.w, r.h, kWinBody);
-    gfx.fill_rect(r.x, r.y, r.w, 16, kTitleBar);
-    gfx.frame_rect(r.x, r.y, r.w, r.h, 0x2C5E7C);
+    uint32_t tb = active ? kTitleBar : kTitleIdle;
+    gfx.fill_rect(r.x, r.y, r.w, 16, tb);
+    gfx.frame_rect(r.x, r.y, r.w, r.h, active ? 0x2C5E7C : 0x183448);
 
-    const char* title = idx == KFiles ? "文件管理器" : "终端";
-    put_utf8(r.x + 8, r.y, title, kText, kTitleBar);
+    const char* title = idx == KFiles ? "文件管理器" : idx == KTerm ? "终端" : "文件查看器";
+    put_utf8(r.x + 8, r.y, title, active ? kText : kDim, tb);
     /* close button */
     gfx.fill_rect(r.x + r.w - 16, r.y, 16, 16, kClose);
     gfx.draw_char((r.x + r.w - 16) / 8, r.y / 16, 'x', 0xFFFFFF, kClose);
@@ -323,18 +518,84 @@ void draw_window(int idx) {
     int cx = r.x + 8, cy = r.y + 16;
     if (idx == KFiles) {
         cy += 4;
-        put_utf8(cx, cy, "JAFS /", kAccent, kWinBody);
+        put_utf8(cx, cy, g_dir, kAccent, kWinBody);
+        char cnt[16];
+        int k = u2s(cnt, (uint32_t)disp_count());
+        cnt[k++] = 0;
+        put_utf8(r.x + r.w - 8 * (k + 4), cy, cnt, kDim, kWinBody);
         cy += 20;
-        JafsStat st[24];
-        int n = jafs.mounted() ? jafs.list_root(st, 24) : 0;
-        for (int i = 0; i < n; ++i) {
-            if (cy + 16 > r.y + r.h - 8) break;
-            const char* nm = st[i].name;
-            gfx.fill_rect(cx, cy + 4, 10, 9, st[i].type == 2 ? 0x39E1C2 : 0x9FE0FF);
-            put_utf8(cx + 16, cy, nm, kText, kWinBody);
+
+        int rows = files_rows(w);
+        if (w.sel < w.top) w.top = w.sel;
+        if (w.sel >= w.top + rows) w.top = w.sel - rows + 1;
+        if (w.top < 0) w.top = 0;
+        int total = disp_count();
+        for (int i = w.top; i < total && i < w.top + rows; ++i) {
+            const JafsStat* e = disp_at(i);
+            bool hi = (i == w.sel);
+            uint32_t bg = hi ? (active ? 0x1B4159 : 0x16303F) : kWinBody;
+            if (hi) gfx.fill_rect(cx - 4, cy, r.w - 20, 16, bg);
+            if (!e) {
+                gfx.fill_rect(cx, cy + 4, 10, 9, 0x39E1C2);
+                put_utf8(cx + 16, cy, "..  上一级", kDim, bg);
+            } else {
+                gfx.fill_rect(cx, cy + 4, 10, 9, e->type == 2 ? 0x39E1C2 : 0x9FE0FF);
+                put_utf8(cx + 16, cy, e->name, kText, bg);
+                char sz[16];
+                size_text(sz, sizeof(sz), e->size);
+                put_utf8(r.x + r.w - 64, cy, sz, kDim, bg);
+            }
             cy += 16;
         }
-        if (n == 0) put_utf8(cx, cy, "JAFS 未挂载", 0xE0A0A0, kWinBody);
+        if (total == 0)
+            put_utf8(cx, cy, jafs.mounted() ? "（空目录）" : "JAFS 未挂载", 0xE0A0A0, kWinBody);
+
+        if (total > rows) {                       /* scrollbar on the right edge */
+            int bx = r.x + r.w - 8, by = r.y + 40, bh = rows * 16;
+            gfx.fill_rect(bx, by, 4, bh, 0x16303F);
+            int th = bh * rows / total;
+            if (th < 10) th = 10;
+            int span = total - rows;
+            int off = span > 0 ? (bh - th) * w.top / span : 0;
+            gfx.fill_rect(bx, by + off, 4, th, kAccent);
+        }
+    } else if (idx == KViewer) {
+        cy += 4;
+        int rows = (r.y + r.h - 30 - cy) / 16;
+        if (rows < 1) rows = 1;
+        int max_top = g_vline_n - rows;
+        if (max_top < 0) max_top = 0;
+        if (w.top > max_top) w.top = max_top;
+        if (w.top < 0) w.top = 0;
+        char tmp[256];
+        int drew = 0;
+        for (int i = 0; i < rows; ++i) {
+            int ln = w.top + i;
+            if (ln >= g_vline_n) break;
+            const VLine& l = g_vline[ln];
+            int len = l.len;
+            if (len > (int)sizeof(tmp) - 1) len = (int)sizeof(tmp) - 1;
+            for (int j = 0; j < len; ++j) tmp[j] = (char)g_vbuf[l.off + (uint32_t)j];
+            tmp[len] = 0;
+            put_utf8(cx, cy, tmp, kText, kWinBody);
+            cy += 16;
+            ++drew;
+        }
+        if (drew == 0) {
+            const char* why = "（空文件）";
+            if (g_vtotal > kViewMax) why = "（文件超过 8 KiB，查看器只读前 8 KiB）";
+            put_utf8(cx, cy, why, kDim, kWinBody);
+        }
+
+        gfx.fill_rect(cx, r.y + r.h - 22, r.w - 16, 1, 0x2C5E7C);
+        char st[96];
+        kstd::copy(st, g_vname, sizeof(st));
+        kstd::append_str(st, "  ", sizeof(st));
+        char sz[16];
+        size_text(sz, sizeof(sz), g_vsize);
+        kstd::append_str(st, sz, sizeof(st));
+        kstd::append_str(st, "    上下翻页   Esc 关闭", sizeof(st));
+        put_utf8(cx, r.y + r.h - 20, st, kDim, kWinBody);
     } else {
         cy += 4;
         for (int i = 0; i < g_term_n; ++i) {
@@ -347,7 +608,8 @@ void draw_window(int idx) {
         gfx.fill_rect(cx, py, r.w - 16, 1, 0x2C5E7C);
         gfx.draw_text((cx + 2) / 8, (py + 4) / 16, "nova>", kAccent, kWinBody);
         gfx.draw_text((cx + 50) / 8, (py + 4) / 16, g_input, kText, kWinBody);
-        gfx.fill_rect(cx + 50 + 8 * (int)g_input_n, py + 5, 6, 14, kAccent);
+        if (active)
+            gfx.fill_rect(cx + 50 + 8 * (int)g_input_n, py + 5, 6, 14, kAccent);
     }
 }
 
@@ -355,8 +617,7 @@ void paint_region() {
     draw_wallpaper();
     draw_icon(g_icon_files, KFiles, "文件管理器");
     draw_icon(g_icon_term, KTerm, "终端");
-    draw_window(KFiles);
-    draw_window(KTerm);
+    for (int i = 0; i < kWinCount; ++i) draw_window(g_z[i]);
     draw_topbar();
     draw_taskbar();
 }
@@ -431,11 +692,11 @@ void run_line() {
         return;
     }
     if (kstd::strcmp(cmd, "help") == 0) {
-        term_echo("内置命令：help ver ls app system files term clear gui off");
+        term_echo("内置命令：help ver ls app system files view term clear gui off");
         return;
     }
     if (kstd::strcmp(cmd, "ver") == 0) {
-        term_echo("NovaOS 0.8  桌面终端  (内核 0.8, 800x600)");
+        term_echo("NovaOS 0.9  桌面终端  (内核 0.9, 800x600)");
         return;
     }
     if (kstd::strcmp(cmd, "ls") == 0) { term_ls("/"); return; }
@@ -443,6 +704,10 @@ void run_line() {
     if (kstd::strcmp(cmd, "system") == 0) { term_ls("/system"); return; }
     if (kstd::strcmp(cmd, "clear") == 0) { g_term_n = 0; return; }
     if (kstd::strcmp(cmd, "files") == 0) { open_win(KFiles); return; }
+    if (kstd::strcmp(cmd, "view") == 0 || kstd::strcmp(cmd, "cat") == 0) {
+        open_viewer("/README.TXT", "README.TXT", 0);
+        return;
+    }
     if (kstd::strcmp(cmd, "term") == 0) { open_win(KTerm); return; }
     if (cmd[0] == 0) return;
     char msg[80];
@@ -454,8 +719,8 @@ void run_line() {
 /* ---------------------------------------------------------------- */
 /* input                                                             */
 /* ---------------------------------------------------------------- */
-bool key(int k) {
-    if (k == KeyEsc) { g_exit = true; return false; }
+/* terminal window: type a line, Enter runs it */
+bool term_key(int k) {
     if (k == '\n') { run_line(); return true; }
     if (k == '\b') { if (g_input_n) { g_input[--g_input_n] = 0; return true; } return false; }
     if (k >= 0x100) return false;
@@ -467,41 +732,138 @@ bool key(int k) {
     return false;
 }
 
+/* file manager: move the cursor, Enter opens, Backspace walks up a level */
+bool files_key(int k) {
+    Window& w = g_win[KFiles];
+    int total = disp_count();
+    int rows = files_rows(w);
+    switch (k) {
+    case KeyUp:    if (w.sel > 0) --w.sel; return true;
+    case KeyDown:  if (w.sel + 1 < total) ++w.sel; return true;
+    case KeyHome:  w.sel = 0; w.top = 0; return true;
+    case KeyEnd:   w.sel = total > 0 ? total - 1 : 0; return true;
+    case KeyPageUp: w.sel -= rows; if (w.sel < 0) w.sel = 0; return true;
+    case KeyPageDown: w.sel += rows; if (w.sel >= total) w.sel = total > 0 ? total - 1 : 0; return true;
+    case '\n':    open_entry(w.sel); return true;
+    case '\b':
+    case KeyLeft: go_up(); return true;
+    default: return false;
+    }
+}
+
+/* viewer: scroll by a line (or a screenful), Esc is handled globally */
+bool viewer_key(int k) {
+    Window& w = g_win[KViewer];
+    int rows = (w.r.h - 46) / 16;
+    if (rows < 1) rows = 1;
+    switch (k) {
+    case KeyUp:   if (w.top > 0) --w.top; return true;
+    case KeyDown: ++w.top; return true;
+    case KeyPageUp: w.top -= rows; if (w.top < 0) w.top = 0; return true;
+    case KeyPageDown: w.top += rows; return true;
+    case KeyHome: w.top = 0; return true;
+    case KeyEnd:  w.top = g_vline_n; return true;    /* clamped on draw */
+    default: return false;
+    }
+}
+
+bool key(int k) {
+    if (k == KeyEsc) {
+        if (g_focus >= 0 && g_win[g_focus].open) {
+            damage(win_rect(g_focus));
+            g_win[g_focus].open = false;
+            g_focus = -1;
+            return true;
+        }
+        g_exit = true;
+        return false;
+    }
+    if (g_focus == KFiles) return files_key(k);
+    if (g_focus == KViewer) return viewer_key(k);
+    if (g_focus == KTerm) return term_key(k);
+    return false;
+}
+
 bool close_button(int idx, int px, int py) {
     Window& w = g_win[idx];
     return w.open && Rect{w.r.x + w.r.w - 16, w.r.y, 16, 16}.inside(px, py);
 }
 
 void open_win(int idx) {
-    if (g_win[idx].open) return;
+    if (g_win[idx].open) { focus_win(idx); damage(win_rect(idx)); return; }
     g_win[idx].open = true;
-    if (idx == KFiles) g_win[idx].r = Rect{152, 96, 328, 240};
-    else g_win[idx].r = Rect{216, 160, 464, 304};
+    if (idx == KFiles) g_win[idx].r = Rect{140, 80, 344, 264};
+    else if (idx == KTerm) g_win[idx].r = Rect{216, 160, 464, 304};
+    else g_win[idx].r = Rect{120, 96, 560, 368};
     g_win[idx].r.y &= ~15;
-    damage(win_rect(idx));
+    if (idx == KFiles) { load_dir(); g_win[idx].sel = 0; g_win[idx].top = 0; }
+    focus_win(idx);
+    damage_all();                      /* a new window sits over everything */
+}
+
+/* top-most window under the pointer, -1 for the desktop */
+int hit_win(int px, int py) {
+    for (int i = kWinCount - 1; i >= 0; --i) {
+        int idx = g_z[i];
+        Window& w = g_win[idx];
+        if (w.open && w.r.inside(px, py)) return idx;
+    }
+    return -1;
+}
+
+/* which file-manager row sits under the pointer, -1 for none */
+int files_row_at(int px, int py) {
+    Window& w = g_win[KFiles];
+    if (!w.open || !w.r.inside(px, py)) return -1;
+    int top = w.r.y + 40;
+    if (py < top) return -1;
+    int row = (py - top) / 16 + w.top;
+    if (row < 0 || row >= disp_count()) return -1;
+    if (px > w.r.x + w.r.w - 20) return -1;          /* scrollbar gutter */
+    return row;
 }
 
 bool click(int px, int py) {
-    /* close buttons first, then title bars, then everything else */
-    for (int i = 0; i < 2; ++i) {
-        if (close_button(i, px, py)) {
-            damage(win_rect(i));
-            g_win[i].open = false;
-            damage(win_rect(i));
+    /* close buttons first, top-most window wins */
+    for (int i = kWinCount - 1; i >= 0; --i) {
+        int idx = g_z[i];
+        if (!close_button(idx, px, py)) continue;
+        damage(win_rect(idx));
+        g_win[idx].open = false;
+        if (g_focus == idx) g_focus = -1;
+        damage(win_rect(idx));
+        return true;
+    }
+
+    int idx = hit_win(px, py);
+    if (idx >= 0) {
+        Window& w = g_win[idx];
+        bool was = (g_focus == idx);
+        if (!was) focus_win(idx);
+        if (Rect{w.r.x, w.r.y, w.r.w, 16}.inside(px, py)) {
+            g_dragging = true; g_drag_win = idx;
+            g_grab_x = px - w.r.x; g_grab_y = py - w.r.y;
             return true;
         }
-    }
-    for (int i = 0; i < 2; ++i) {
-        Window& w = g_win[i];
-        if (w.open && Rect{w.r.x, w.r.y, w.r.w, 16}.inside(px, py)) {
-            g_dragging = true; g_drag_win = i;
-            g_grab_x = px - w.r.x; g_grab_y = py - w.r.y;
-            return false;
+        if (idx == KFiles) {
+            int row = files_row_at(px, py);
+            if (row >= 0) {
+                if (row == w.sel && was) open_entry(row);   /* second click opens */
+                else w.sel = row;
+            }
         }
+        damage(win_rect(idx));
+        return true;
     }
+
     if (g_btn_exit.inside(px, py) || g_btn_power.inside(px, py)) { g_exit = true; return false; }
     if (g_icon_files.inside(px, py) || g_btn_files.inside(px, py)) { open_win(KFiles); return true; }
     if (g_icon_term.inside(px, py) || g_btn_term.inside(px, py)) { open_win(KTerm); return true; }
+    /* clicking the wallpaper drops the focus */
+    if (g_focus >= 0) {
+        if (g_win[g_focus].open) damage(Rect{g_win[g_focus].r.x, g_win[g_focus].r.y, g_win[g_focus].r.w, 20});
+        g_focus = -1;
+    }
     return false;
 }
 
@@ -528,17 +890,21 @@ void layout() {
     int s = 64;
     g_icon_files = Rect{48, 70, s, s};
     g_icon_term = Rect{48 + s + 40, 70, s, s};
-    g_win[KFiles].open = false;
-    g_win[KTerm].open = false;
+    for (int i = 0; i < kWinCount; ++i) { g_win[i].open = false; g_win[i].sel = 0; g_win[i].top = 0; }
+    g_z[0] = KFiles; g_z[1] = KTerm; g_z[2] = KViewer;
+    g_focus = -1;
     g_dragging = false;
     g_drag_win = -1;
     g_term_n = 0;
     g_input_n = 0;
     g_input[0] = 0;
+    g_dir[0] = '/'; g_dir[1] = 0;
+    g_ent_dirty = true;
+    g_vsize = 0; g_vline_n = 0; g_vname[0] = 0;
     damage_all();
-    append_line("NovaOS 0.8 桌面终端");
+    append_line("NovaOS 0.9 桌面终端");
     append_line("可用：help ver ls app system files term clear");
-    append_line("输入 gui off 关闭桌面，回到文本终端");
+    append_line("点击窗口即可把键盘交给它，Esc 关闭窗口，再按一次退出桌面");
 }
 
 }  // namespace
@@ -550,7 +916,9 @@ bool run(int open_mask) {
     if (!gfx.active() && !enter_gfx()) return false;
     layout();
     if (open_mask & kOpenFiles) open_win(KFiles);
-    if (open_mask & kOpenTerm) open_win(KTerm);
+    /* a desktop with no window would have nothing to type into: always give
+     * the keyboard to the terminal window unless the caller asked otherwise */
+    if ((open_mask & kOpenTerm) || open_mask == kOpenNone) open_win(KTerm);
     draw_all();
     bool prev_left = mouse.state().left;
     int last_min = -1;
@@ -560,7 +928,10 @@ bool run(int open_mask) {
         bool dirty = false;
         int k;
         while ((k = kbd.get()) != KeyNone) {
-            if (key(k)) { dirty = true; damage(win_rect(KTerm)); }
+            if (key(k)) {
+                dirty = true;
+                if (g_focus >= 0) damage(win_rect(g_focus));
+            }
         }
         bool left = mouse.state().left;
         int mx = mouse.state().x, my = mouse.state().y;
