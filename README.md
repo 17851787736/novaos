@@ -5,15 +5,21 @@
 不需要 GRUB、不需要 nasm、不需要 libc，一条命令编译出可直接引导的 `novaos.img`，
 在 iOS/iPadOS 的 **UTM（QEMU）** 里启动。
 
-当前版本 **0.7.1**：**桌面进系统里了**。`gui on` 切到 800×600×32 的双缓冲桌面，`gui off` 回到文本终端；
-桌面上摆着两个真快捷方式（**文件管理器**、**终端**），点开就是可拖动、可关闭的窗口；
-根目录多了 `app/`（放程序）和 `system/`（放内核与机器配置），整个目录树在构建镜像时就写进 JAFS；
-开机第一屏换成 NovaOS 自己的徽标（`N O V A   O S` 方块字标）。
+当前版本 **0.7.5**：**整块硬盘只剩一块 JAFS 分区，而且是唯一的可启动（活动）分区**。
+FAT12 彻底从硬盘上消失（只剩软盘镜像里那个 1.44 MB 的 superfloppy 还用它），
+系统文件（`app/`、`system/`、`文档/`、`说明.TXT`）全部住在 JAFS 里；
+JAFS 从 1 MiB 长到 **7 MiB（14336 块）**，把原来空着的 3 MiB 也吃掉了；
+单文件上限从 71 KB 抬到 **8 MiB**（三级块寻址：11 直接 + 1 间接 + 1 双间接，位图扩到 16 块 = 32 MiB 盘）；
+MBR 条目打上 `0x80` 活动标志，DiskGenius 那种"没有活动扇区无法启动"的告警没有了。
+
+0.7 是桌面：`gui on` 切到 800×600×32 双缓冲桌面，`gui off` 回文本终端；
+桌面上两个真快捷方式（**文件管理器**、**终端**），点开是可拖动、可关闭的窗口；
+根目录 `app/`（放程序）和 `system/`（放内核与机器配置）在构建镜像时就写进 JAFS；
+开机第一屏是 NovaOS 自己的徽标（`N O V A   O S` 方块字标）。
 
 0.7.1 只调整中文的范围：**文本 shell 全部回到英文，中文只留两处** —— `help zh` 的中文命令页，
 和图形桌面（顶栏、任务栏、窗口标题、窗口内容、终端窗口里的内建输出）。
-原来的 `lang zh` 整屏汉化连同 `lang` 命令一起删掉，`i18n.cpp` / `i18n.hpp` 也不在了，
-`T()` 不再参与任何输出。
+原来的 `lang zh` 整屏汉化连同 `lang` 命令一起删掉，`i18n.cpp` / `i18n.hpp` 也不在了。
 
 0.6 的能力：双缓冲（后备缓冲放 `0x00400000`，`present()` 一次 blit 上屏）、800×600×32 模式、`gfx off` 干净返回 VGA 文本模式。
 
@@ -52,6 +58,60 @@
 ![back to text](docs/screenshot-back-to-text-07.png)
 
 ![boot emblem](docs/screenshot-boot-emblem-07.png)
+
+---
+
+## 0.75 整盘只剩 JAFS：0.7.5 干了什么
+
+0.7.1 的盘在 DiskGenius 里是这个样子：主分区(0) FAT12 2.0 MB、主分区(1) Unknown 1.0 MB（标识 `4A`）、
+后面还空着 3.0 MB，而且**没有活动分区**——BIOS 那套老规矩会拒绝启动。
+更要紧的是系统文件还躺在 FAT12 里，JAFS 只是个"盘尾小抽屉"。
+
+0.7.5 把这张表重画了：
+
+| 项 | 0.7.1 | 0.7.5 |
+| --- | --- | --- |
+| MBR 条目 | 两条：`0x01` FAT12 @2048/4096、`0x4A` JAFS @8192/2048 | **只有一条**：`0x80` `0x4A` @2048/**14336** |
+| 活动标志 | 无（DiskGenius：没有活动扇区无法启动） | 条目 0 `flag=0x80`，唯一的可启动分区 |
+| 硬盘上的 FAT12 | 2 MiB，装系统文件 | **不建了**：`fat12: no partition (the whole disk is JAFS, see below)` |
+| JAFS 容量 | 1 MiB / 2048 块 | **7 MiB / 14336 块**（1 MiB 老区 + 3 MiB 空闲 + 中间空档全并进来） |
+| 系统文件在哪 | FAT12 的根目录 | JAFS 的 `/app`、`/system`、`文档/`、`说明.TXT` |
+| 单文件上限 | 71,168 B | **8 MiB**（`kMaxBlocks = 16523`） |
+
+JAFS 顺势升到 **v3**：
+
+- 超级块 `version=3`；布局 `0` 超级块 / `1..24` inode 表 / `25..28` 位图 / `data_start = 29`；
+- 位图按 `ceil(总块数 / 4096)` 给，每 512 B 管 4096 块；内核侧 `bitmap_` 扩到 8 KiB（`kBitmapMaxBlocks = 16`），
+  挂载时多块读、卸载时多块写，容量上限 65536 块 = 32 MiB；
+- inode 里把原来的 `reserved` 字段（偏移 124）改成 **双间接指针**：
+  `kDirectBlocks = 11` / `kIndirectSpan = 128` / `kDoubleSpan = 16384` → 最大 16523 块 ≈ 8 MiB；
+- 写路径支持到 8 MiB：先分配双间接表块、写完数据再退役旧链，旧链三级回收。
+
+实测（QEMU，同一块 8 MiB IDE 盘）：
+
+```text
+fat12: no partition (the whole disk is JAFS, see below)
+jafs : partition 1 @ LBA 2048 (0x4a), "NOVAOS JAFS", 14336 blocks (7168 KiB), 179 used, 157 free
+fs   : app/ ok, system/ ok (3 entries in app/) (4 entries in system/)
+```
+
+- MBR 字节读回：`entry0 flag=80 type=4a lba=2048 len=14336`，条目 1–3 全空，签名 `55aa`；
+- `ls` 列出的根目录是 JAFS 的：`app/` `system/` `文档/` `说明.TXT` `README.TXT` `SOUND.WAV` `TONE.MP3` `WELCOME.MSG` `JAFS.TXT` `COUNT.JAJ` `HELLO.JAJ` `DEMO.JSH`；
+- `fs` 打 `disk: all JAFS v3 (no FAT partition)`，`data starts at block 29`；
+- 为了验双间接，临时塞过一个 2.6 MB 的 `BIG.BIN`（5388 块，全走双间接），
+  `jcheck: 18 file(s), all CRC-32 match` 通过，然后删掉；
+- 收尾 `jcheck: 17 file(s), all CRC-32 match - no corruption`。
+
+也踩了一个新坑（写进第 9 节）：**内核 BSS 长大以后跨过了 `0xA0000`**。
+0.7.5 给 JAFS 加了 66 KB 的块链数组和 8 KB 位图，`.bss` 从 `0x35000` 一路铺到 `0xca000`，
+正好盖住 VGA 文本缓冲（`0xB8000`）和视频窗口 —— 结果屏幕上的字把自己的 `VbeInfo` 结构写成了 `0xFFFF`，
+表现成 `gfx info` 报 `video -1 KiB, mode 0xffff, fb 0xffffffff`、`gui on` 报 `gfx: BIOS refused mode 0xffff`。
+修法是 `kernel.ld` 里把 `.bss` 直接放到 `0x200000`（NOBITS 不占镜像字节，也不用管加载），
+低 640 KiB 留给 BIOS 和 VGA，桌面立刻回到 `mode 0x0f02 -> 800x600x32, fb 0xfd000000`。
+
+![jafs only](docs/screenshot-jafs-only-075.png)
+
+![desktop 075](docs/screenshot-desktop-075.png)
 
 ---
 
@@ -238,14 +298,13 @@ novaos/
 
 ```
 LBA 0            引导扇区（我们的 MBR；分区表在偏移 446）
-                   条目 1：类型 0x01 = FAT12，LBA 2048，4096 扇区
-                   条目 2：类型 0x4A = JAFS，LBA 8192，2048 扇区
-LBA 1  .. 200    内核（引导扇区用 BIOS EDD 读 200 个扇区到 0x10000）
-LBA 201 .. 2047  空
-LBA 2048 .. 6143 分区 1 = FAT12（2 MiB）：1 个保留扇区 + 2 份 FAT（各 12 扇区）+ 224 项根目录 + 数据区
-LBA 6144 .. 8191 空
-LBA 8192 .. 10239 分区 2 = JAFS（1 MiB = 2048 个 512 B 块）
-LBA 10240 ..     空（镜像总共 8 MiB）
+                   条目 1：flag 0x80（活动）、类型 0x4A = JAFS，LBA 2048，14336 扇区
+                   条目 2–4：空
+LBA 1  .. 400    内核（引导扇区用 BIOS EDD 读 400 个扇区到 0x10000；不依赖活动标志，直接读）
+LBA 401 .. 2047  空
+LBA 2048 .. 16383 分区 1（唯一）= JAFS v3（7 MiB = 14336 个 512 B 块）
+                   块 0 超级块 / 1..24 inode 表 / 25..28 位图 / 29 起数据区
+                   （镜像总共 8 MiB，整盘一块分区，再没有 FAT12）
 ```
 
 另外两个副盘由同一条构建命令生成：
@@ -254,8 +313,7 @@ LBA 10240 ..     空（镜像总共 8 MiB）
 novaos.flp   1.44 MB superfloppy：BPB 直接在 LBA 0，没有 MBR（FAT12，media 0xF0，18 扇区/道）
 novaos.iso   ISO9660（interchange level 1，无 Joliet）：CDTEST.TXT，2048 字节/扇区
 
-JAFS 在 MBR 里有自己的条目（类型 `0x4A`），起始 LBA 与长度都从分区表读，写死在 `kJafsLba` 的只是
-老镜像的兜底值（表里找不到 0x4A 时才会用到）。
+JAFS 在 MBR 里是**唯一**一条（类型 `0x4A`、flag `0x80`），起始 LBA 与长度都从分区表读。
 ```
 
 关键点：**引导代码不再硬编码分区位置**，内核启动后读 MBR 分区表拿到起始 LBA，
@@ -676,12 +734,12 @@ Python 侧的 `tools/jafs.py` 用同一套布局生成镜像（首次适配、�
 ## 11. 已知限制
 
 - 无分页、无多核、无 ACPI 解析；`poweroff` 依赖 QEMU/Bochs 的 ACPI 端口
-- FAT12 只读、只有根目录 8.3 名字（不支持长文件名/子目录）
+- 硬盘上已经没有 FAT12；FAT12 只读驱动只剩软盘镜像在用（根目录 8.3 名字，不支持子目录）
 - `.jaj` 程序跑在内核态（ring 0），没有内存保护
 - 图形只有 640×480×32 一种模式，没有双缓冲（画大图时能看见撕裂）
 - MP3 一次只能读 48 KiB 进内存（约 3–5 秒），没有流式解码；MP4 未实现
 - 中文只有字库里那 220 个字形（源码里用到的字），输入字库外的汉字会显示 `?`
-- JAFS 单文件上限 6 KiB（12 个直接块），没有间接块、没有 fsck、没有权限位
+- JAFS 单文件上限 8 MiB（11 直接 + 间接 + 双间接），整盘上限 32 MiB；没有 fsck、没有权限位
 - 没有 IRQ5/DMA 完成中断，声音按 chunk 阻塞播放
 - 只支持 VGA 文本/ASCII 和 8×16 点阵的 ASCII 字形，没有中文字库（图形模式下中文仍是空白）
 - 只在 QEMU（SeaBIOS）上实测通过

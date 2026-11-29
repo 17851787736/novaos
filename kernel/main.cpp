@@ -132,10 +132,10 @@ const Command kCommands[] = {
     {"reboot", "reboot", "reboot the machine", "重启", cmd_reboot},
     {"poweroff", "poweroff", "shut the machine down", "关机", cmd_poweroff},
     {"fault", "fault", "trigger a divide-by-zero panic", "故意除零，演示异常处理", cmd_fault},
-    {"ls", "ls", "list files on the FAT12 partition", "列出 FAT12 分区文件", cmd_ls},
+    {"ls", "ls", "list the JAFS root directory", "列出 JAFS 根目录", cmd_ls},
     {"cat", "cat <file>", "print a text file", "打印文本文件", cmd_cat},
-    {"stat", "stat <file>", "size, timestamp, cluster", "查看大小、修改时间、首簇", cmd_stat},
-    {"fs", "fs", "FAT12 geometry and ATA state", "FAT12 几何参数与 ATA 状态", cmd_fs},
+    {"stat", "stat <file>", "inode details: size, block count, mtime, CRC", "inode 详情：大小、块数、mtime、CRC", cmd_stat},
+    {"fs", "fs", "JAFS partition geometry and ATA state", "JAFS 分区几何与 ATA 状态", cmd_fs},
     {"sect", "sect <lba> [n]", "raw sector hex dump", "原始扇区十六进制转储", cmd_sect},
     {"mouse", "mouse", "PS/2 mouse state", "PS/2 鼠标状态", cmd_mouse},
     {"kbd", "kbd", "8042 / keyboard diagnostics", "8042 与键盘诊断", cmd_kbd},
@@ -432,18 +432,20 @@ void cmd_echo(int argc, char** argv) {
 void cmd_banner(int, char**);
 
 void cmd_ver(int, char**) {
-    con << "NovaOS 0.7.1\n";
+    con << "NovaOS 0.7.5\n";
     con << "  kernel   : 32-bit x86, freestanding C++ (" << __VERSION__ << ")\n";
     con << "  loaded at: 0x10000, end 0x";
     con.write_hex((uint32_t)&_kernel_end);
     con << "\n  build    : " << __DATE__ << " " << __TIME__ << "\n";
     con << "  v0.2     : ATA PIO rw, FAT12, mouse, .jaj/.jsh loader\n";
     con << "  v0.3     : VBE linear fb, floppy, ATAPI+ISO9660, SB16 wav/mp3\n";
-    con << "  v0.4     : help paging, JAFS (read/write), zh UI with 16x16 CJK font\n";
-    con << "  v0.6     : double buffered framebuffer, 800x600x32, clean text restore,\n"
-           "  v0.7     : gui on / gui off desktop, app/ + system/ tree, boot emblem,\n"
-           "  v0.7.1   : shell back to English; Chinese only in 'help zh' + desktop\n";
-    con << "             71 KiB files via an indirect block, CRC-32 per file, real mtime\n";
+    con << "  v0.4     : help paging, JAFS (read/write), zh page with 16x16 CJK font\n";
+    con << "  v0.6     : double buffered framebuffer, 800x600x32, clean text restore\n";
+    con << "  v0.7     : gui on / gui off desktop, app/ + system/ tree, boot emblem\n";
+    con << "  v0.7.1   : shell back to English, Chinese only in 'help zh' + desktop\n";
+    con << "  v0.7.5   : JAFS owns the whole 7 MiB disk as the single active 0x4A\n"
+           "             partition, no FAT12 payload, 4-block bitmap, double indirect\n"
+           "             -> files up to 8 MiB, CRC-32 per file, real mtime\n";
 }
 
 void cmd_uptime(int, char**) {
@@ -593,9 +595,9 @@ void cmd_dev(int, char**) {
     con << "ata-ide    0x1F0/0x170 PIO LBA28, probes master+slave on both buses\n";
     con << "ahci-sata  PCI 010601      DMA reads through PRDT (see 'disk')\n";
     con << "virtio-blk PCI 1AF4:1001   legacy virtqueue (see 'disk')\n";
-    con << "fat12      part@LBA 2048  read-only fs, 8.3 names (see 'ls')\n";
+    con << "fat12      legacy driver (no partition on this disk), still used for the floppy\n";
     con << "ps2-aux    0x60/64  PS/2 mouse on IRQ12 (see 'mouse')\n";
-    con << "jafs-v2    part 0x4A   128 B inodes, CRC-32, indirect block (see 'jinfo')\n";
+    con << "jafs-v3    part 0x4A, 7 MiB, 128 B inodes, CRC-32, indirect + double indirect\n";
 }
 
 /* Read one CMOS RTC register, waiting out any update cycle. */
@@ -865,6 +867,34 @@ const char* extension_of(const char* name) {
 }
 
 void cmd_ls(int, char**) {
+    if (jafs.mounted()) {
+        JafsStat st[32];
+        int n = 0;
+        if (!jafs.list_dir("/", st, 32, &n)) {
+            con.set_color(Console::LightRed);
+            con << "ls: " << jafs.error() << "\n";
+            con.set_color(Console::LightGray);
+            return;
+        }
+        con.set_color(Console::LightCyan);
+        con << "NAME                          TYPE     SIZE\n";
+        con.set_color(Console::LightGray);
+        for (int i = 0; i < n; ++i) {
+            con.set_color(st[i].type == 2 ? Console::LightCyan : Console::White);
+            con << "  " << st[i].name;
+            if (st[i].type == 2) con << '/';
+            for (unsigned pad = kstd::display_width(st[i].name) + (st[i].type == 2 ? 1 : 0); pad < 26; ++pad)
+                con << ' ';
+            con.set_color(Console::DarkGray);
+            con << (st[i].type == 2 ? "dir      " : "file     ");
+            con.set_color(Console::White);
+            con << st[i].size << " B\n";
+            con.set_color(Console::LightGray);
+        }
+        con << "\n" << n << " entr" << (n == 1 ? "y" : "ies") << " in JAFS / @ LBA "
+            << jafs.lba() << "\n";
+        return;
+    }
     FatEntry entries[32];
     int count = 0;
     if (!fs.list(entries, 32, &count)) {
@@ -892,6 +922,21 @@ void cmd_ls(int, char**) {
 
 void cmd_cat(int argc, char** argv) {
     if (argc < 2) { con << "usage: cat <file>\n"; return; }
+    if (jafs.mounted()) {
+        static uint8_t buf[kFileBufferBytes];
+        uint32_t n = 0;
+        if (jafs.read_file(argv[1], buf, kFileBufferBytes, &n)) {
+            con.set_color(Console::White);
+            con.write_utf8((const char*)buf, n);
+            if (n && buf[n - 1] != '\n') con << '\n';
+            con.set_color(Console::LightGray);
+            return;
+        }
+        con.set_color(Console::LightRed);
+        con << "cat: " << jafs.error() << "\n";
+        con.set_color(Console::LightGray);
+        return;
+    }
     uint32_t size = 0;
     if (!fs.read_file(argv[1], g_file_buf, kFileBufferBytes, &size)) {
         con.set_color(Console::LightRed);
@@ -907,6 +952,24 @@ void cmd_cat(int argc, char** argv) {
 
 void cmd_stat(int argc, char** argv) {
     if (argc < 2) { con << "usage: stat <file>\n"; return; }
+    if (jafs.mounted()) {
+        JafsStat st;
+        if (!jafs.stat(argv[1], &st)) {
+            con.set_color(Console::LightRed);
+            con << "stat: " << jafs.error() << "\n";
+            con.set_color(Console::LightGray);
+            return;
+        }
+        con << "  file    : " << st.name << "\n";
+        con << "  type    : " << (st.type == 2 ? "directory" : "file") << "\n";
+        con << "  size    : " << st.size << " bytes\n";
+        con << "  inode   : " << st.inode << ", " << st.nblocks << " block(s)\n";
+        con << "  mtime   : " << st.mtime << "\n";
+        con << "  crc32   : 0x";
+        con.write_hex(st.crc);
+        con << "\n  fs      : JAFS v" << (int)kJafsVersion << " @ LBA " << jafs.lba() << "\n";
+        return;
+    }
     FatEntry e;
     if (!fs.stat(argv[1], &e)) {
         con.set_color(Console::LightRed);
@@ -930,6 +993,20 @@ void cmd_stat(int argc, char** argv) {
 }
 
 void cmd_fs(int, char**) {
+    JafsInfo ji;
+    if (jafs.mounted() && jafs.info(&ji)) {
+        con << "disk      : all JAFS v" << (int)ji.version << " (no FAT partition)\n";
+        con << "partition : LBA " << jafs.lba() << ", " << jafs.sectors() << " sectors ("
+            << (jafs.sectors() * 512u) / 1024u << " KiB), bootable type 0x4A\n";
+        con << "blocks    : " << ji.total_blocks << " x " << ji.block_size << " B, "
+            << ji.free_blocks << " free\n";
+        con << "inodes    : " << ji.used_inodes << " used of 96, data starts at block "
+            << ji.data_start << "\n";
+        con << "fat12     : legacy driver, no partition on this disk"
+            << "\n";
+        con << "ata       : " << ata.last_error() << "\n";
+        return;
+    }
     con << "partition : LBA " << fs.part_lba() << ", " << fs.total_sectors() << " sectors\n";
     con << "layout    : FAT12, 2 FATs of " << (int)fs.fat_sectors() << " sector(s)\n";
     con << "data area : " << fs.cluster_count() << " clusters x "
@@ -1112,7 +1189,7 @@ void cmd_demo(int, char**) {
     gfx.clear(0x101820);
     for (int i = 0; i < 16; ++i)
         gfx.fill_rect(16 + i * 38, 24, 36, 40, Gfx::palette((uint8_t)i));
-    gfx.draw_text(2, 5, "NovaOS 0.7.1  windowed desktop, app/ + system/ tree", 0xFFFFFF, 0x101820);
+    gfx.draw_text(2, 5, "NovaOS 0.7.5  windowed desktop, app/ + system/ tree", 0xFFFFFF, 0x101820);
     gfx.draw_text(2, 6, "16-colour palette, rects, lines, 8x16 font", 0x9FE0FF, 0x101820);
     for (int i = 0; i < 40; ++i) {
         uint32_t c = ((uint32_t)(i * 6) << 16) | ((uint32_t)(255 - i * 6) << 8) | 0x60;
@@ -1603,7 +1680,7 @@ void cmd_sh(int argc, char** argv) {
 void banner() {
     con.set_color(Console::LightCyan);
     con << "  +--------------------------------------------------------------+\n"
-           "  |  NovaOS 0.7.1  a small x86 kernel with a C++ shell           |\n"
+           "  |  NovaOS 0.7.5  a small x86 kernel with a C++ shell           |\n"
            "  |  gfx / floppy / cd / sound - PS/2 - FAT12 - JAFS             |\n"
            "  |  type 'help' to list commands      build " NOVA_BUILD_STAMP "          |\n"
            "  +--------------------------------------------------------------+\n";
@@ -1733,8 +1810,8 @@ extern "C" void kmain() {
         con << " fat12: mounted at LBA " << fs.part_lba() << ", "
             << fs.cluster_count() << " clusters\n";
     } else {
-        con.set_color(Console::Yellow);
-        con << " fat12: not mounted (" << fs.error() << ") - ls/cat/stat disabled\n";
+        con.set_color(Console::DarkGray);
+        con << " fat12: no partition (the whole disk is JAFS, see below)\n";
     }
     con << " kbd scanning: " << (kbd.info().scan_enabled ? "on" : "off")
         << "   mouse: " << (mouse.ready() ? "ok" : "FAILED") << "\n";
@@ -1745,9 +1822,10 @@ extern "C" void kmain() {
     if (jafs.mount_auto()) {
         JafsInfo ji;
         jafs.info(&ji);
-        con << " jafs: partition 2 @ LBA " << jafs.lba() << " (0x";
+        con << " jafs: partition 1 @ LBA " << jafs.lba() << " (0x";
         con.write_hex(kJafsPartType);
-        con << "), \"" << ji.label << "\", " << ji.free_blocks << " free blocks\n";
+        con << "), \"" << ji.label << "\", " << ji.total_blocks << " blocks ("
+            << (ji.total_blocks * 512u) / 1024u << " KiB), " << ji.free_blocks << " free\n";
         if (jafs.where()[0] == 'f') {
             con.set_color(Console::DarkGray);
             con << "       (no 0x4A entry in the MBR, used the fixed LBA fallback)\n";

@@ -32,14 +32,14 @@ IMAGE = os.path.join(ROOT, "novaos.img")
 QCOW2_IMAGE = os.path.join(ROOT, "novaos.qcow2")
 FLOPPY_IMAGE = os.path.join(ROOT, "novaos.flp")
 CD_IMAGE = os.path.join(ROOT, "novaos.iso")
-JAFS_LBA = 8192                    # JAFS area: LBA 8192 .. 12287 (1 MiB)
-JAFS_SECTORS = 2048
+JAFS_LBA = 2048                   # JAFS: the whole disk after the kernel, 1 MiB in
+JAFS_SECTORS = 14336              # 8 MiB disk minus the 1 MiB head = 7 MiB
 JAFS_TYPE = 0x4A                  # MBR type byte of the JAFS partition
 
 KERNEL_SECTORS = 400              # 400 * 512 = 200 KiB reserved for the kernel
 IMAGE_BYTES = 8 * 1024 * 1024     # 8 MiB raw disk
-PART_LBA = 2048                   # FAT12 partition start (1 MiB in)
-PART_SECTORS = 4096               # 2 MiB partition
+PART_LBA = JAFS_LBA               # only one partition now: JAFS
+PART_SECTORS = JAFS_SECTORS
 SECTOR = 512
 
 # FAT12 partition parameters (one sector per cluster keeps the driver simple)
@@ -239,15 +239,15 @@ def partition_entry(index, lba, sectors, ptype):
 
 
 def patch_partition_table(boot_data):
-    """MBR: entry 1 = FAT12, entry 2 = JAFS (its own partition, type 0x4A)."""
+    """MBR: one active partition, type 0x4A (JAFS), covering the whole disk after
+    the 1 MiB head.  The bootable flag is 0x80 so disk tools see an active
+    partition; our own boot sector still loads the kernel from raw LBA 1."""
     blob = bytearray(boot_data)
     blob = blob.ljust(512, b"\0")
-    for index, lba, sectors, ptype in (
-        (0, PART_LBA, PART_SECTORS, 0x01),
-        (1, JAFS_LBA, JAFS_SECTORS, JAFS_TYPE),
-    ):
-        off, entry = partition_entry(index, lba, sectors, ptype)
-        blob[off:off + 16] = entry
+    off, entry = partition_entry(0, PART_LBA, PART_SECTORS, JAFS_TYPE)
+    entry = bytearray(entry)
+    entry[0] = 0x80                                  # bootable / active
+    blob[off:off + 16] = entry
     blob[510:512] = b"\x55\xAA"
     return bytes(blob)
 
@@ -367,8 +367,9 @@ def build(args):
         path = os.path.join(STAGE, name)
         files.append((name, open(path, "rb").read(), os.path.getmtime(path)))
 
-    part, fat_secs, clusters = build_fat12(files)
-    print("  fat12   : {} files, {} clusters, {} FAT sectors".format(len(files), clusters, fat_secs))
+    # v0.7.5: no FAT12 partition on the hard disk any more - every file, system
+    # files included, lives in JAFS.  The FAT12 writer stays for the floppy.
+    print("  fat12   : not built (hard disk is all JAFS now)")
     for name, size in programs:
         print(f"  program : {name} ({size} bytes)")
 
@@ -379,22 +380,31 @@ def build(args):
     boot_data = patch_partition_table(open(boot_bin, "rb").read())
     kernel_data = open(kernel_bin, "rb").read()
     head = boot_data + pad(kernel_data, KERNEL_SECTORS * SECTOR)
-    tail = part + b"\0" * (IMAGE_BYTES - PART_LBA * SECTOR - len(part))
-    if PART_LBA * SECTOR < len(head):
-        sys.exit("kernel overlaps the FAT12 partition")
-
+    if JAFS_LBA * SECTOR < len(head):
+        sys.exit("kernel overlaps the JAFS partition")
     with open(IMAGE, "wb") as f:
         f.write(head)
-        f.write(b"\0" * (PART_LBA * SECTOR - len(head)))
-        f.write(tail)
+        f.write(b"\0" * (IMAGE_BYTES - len(head)))
     # --- JAFS area (our own filesystem, inside the same disk) -----------
     import jafs as jafslib
     jafs_dir = os.path.join(ROOT, "jafs")
+    jafs_tree = os.path.join(BUILD, "jafstree")
+    shutil.rmtree(jafs_tree, ignore_errors=True)
+    os.makedirs(jafs_tree, exist_ok=True)
+    if os.path.isdir(jafs_dir):
+        for name in os.listdir(jafs_dir):
+            src = os.path.join(jafs_dir, name)
+            dst = os.path.join(jafs_tree, name)
+            if os.path.isdir(src):
+                shutil.copytree(src, dst)
+            else:
+                shutil.copyfile(src, dst)
+    for name in sorted(os.listdir(STAGE)):          # rootfs + .jaj programs go to JAFS root
+        src = os.path.join(STAGE, name)
+        if os.path.isfile(src):
+            shutil.copyfile(src, os.path.join(jafs_tree, name))
     try:
-        if os.path.isdir(jafs_dir):
-            jimg, jstats = jafslib.build_tree(jafs_dir, JAFS_SECTORS, label="NOVAOS JAFS")
-        else:
-            jimg, jstats = jafslib.build([], JAFS_SECTORS, label="NOVAOS JAFS")
+        jimg, jstats = jafslib.build_tree(jafs_tree, JAFS_SECTORS, label="NOVAOS JAFS")
         with open(IMAGE, "r+b") as f:
             f.seek(JAFS_LBA * SECTOR)
             f.write(jimg)

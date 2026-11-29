@@ -1,6 +1,6 @@
 /* Extra glyphs baked into the 16x16 font because they appear as file names
  * on disk: 文档 说明 示例 中文 文件管理器 终端 桌面 应用 系统 */
-/* NovaOS 0.7.1 desktop.
+/* NovaOS 0.7.5 desktop.
  *
  * One framebuffer, one back buffer, no allocations: the desktop owns the
  * screen while it runs and re-draws everything on any event.  Windows are
@@ -167,7 +167,7 @@ void draw_wallpaper() {
         gfx.draw_text(px / 8, py, wm[i], wm_color, wall_rgb(py * 16));
     }
     int py = (g_h / 2 + 60) / 16;
-    gfx.draw_text((g_w - 80) / 16, py, "NovaOS 0.7.1", 0x28486A, wall_rgb(py * 16));
+    gfx.draw_text((g_w - 80) / 16, py, "NovaOS 0.7.5", 0x28486A, wall_rgb(py * 16));
 }
 
 void draw_logo_mark(int x, int y, int s, uint32_t bg) {
@@ -187,7 +187,7 @@ void draw_topbar() {
     gfx.fill_rect(0, 0, g_w, kTopBar, kBar);
     gfx.fill_rect(0, kTopBar - 1, g_w, 1, kBarLine);
     gfx.draw_char(1, 0, 'N', kAccent, kBar);
-    gfx.draw_text(2, 0, "NovaOS 0.7.1", kText, kBar);
+    gfx.draw_text(2, 0, "NovaOS 0.7.5", kText, kBar);
     put_utf8(14 * 8, 0, "桌面", kDim, kBar);
 
     int min = 0;
@@ -356,7 +356,7 @@ void run_line() {
         return;
     }
     if (kstd::strcmp(cmd, "ver") == 0) {
-        term_echo("NovaOS 0.7.1  桌面终端  (内核 0.7.1, 800x600)");
+        term_echo("NovaOS 0.7.5  桌面终端  (内核 0.7.5, 800x600)");
         return;
     }
     if (kstd::strcmp(cmd, "ls") == 0) { term_ls("/"); return; }
@@ -447,7 +447,7 @@ void layout() {
     g_term_n = 0;
     g_input_n = 0;
     g_input[0] = 0;
-    append_line("NovaOS 0.7.1 桌面终端");
+    append_line("NovaOS 0.7.5 桌面终端");
     append_line("可用：help ver ls app system files term clear");
     append_line("输入 gui off 关闭桌面，回到文本终端");
 }

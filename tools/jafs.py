@@ -1,10 +1,10 @@
-"""JAFS v2: NovaOS Archive File System image writer.
+"""JAFS v3: NovaOS Archive File System image writer.
 
 Layout (all blocks are 512 bytes):
     block 0              superblock
     block 1 .. 24        inode table (96 inodes, 128 bytes each)
-    block 25             block bitmap (one bit per block)
-    block 26 ..          data area
+    block 25 ..          block bitmap, ceil(total/4096) blocks, one bit per block
+    after the bitmap     data area
 
 Inode (128 bytes):
     0   u16 type      0 = free, 1 = file, 2 = directory
@@ -34,17 +34,25 @@ import zlib
 
 BLOCK = 512
 MAGIC = b"JAFS"
-VERSION = 2
+VERSION = 3
 INODE_SIZE = 128
 INODE_COUNT = 96
 INODE_TABLE_BLOCK = 1
 INODE_TABLE_BLOCKS = (INODE_COUNT * INODE_SIZE) // BLOCK
 BITMAP_BLOCK = INODE_TABLE_BLOCK + INODE_TABLE_BLOCKS
-DATA_START = BITMAP_BLOCK + 1
 ROOT_INODE = 1
 DIRECT_BLOCKS = 11
 INDIRECT_SPAN = BLOCK // 4
-MAX_FILE_BLOCKS = DIRECT_BLOCKS + INDIRECT_SPAN
+DIND_SPAN = INDIRECT_SPAN * INDIRECT_SPAN
+MAX_FILE_BLOCKS = DIRECT_BLOCKS + INDIRECT_SPAN + DIND_SPAN   # 16,523 blocks = 8.07 MiB
+
+
+def bitmap_blocks(total_blocks):
+    return (total_blocks + BLOCK * 8 - 1) // (BLOCK * 8)
+
+
+def data_start(total_blocks):
+    return BITMAP_BLOCK + bitmap_blocks(total_blocks)
 NAME_BYTES = 55
 
 
@@ -60,6 +68,7 @@ class Node:
         self.inode = 0
         self.blocks = []
         self.indirect = 0
+        self.dindirect = 0
         self.bsize = False
         self.size = 0
         self.children = {}
@@ -107,12 +116,13 @@ def build(files, total_blocks, mtime=None, label="NOVAOS"):
     if nxt > INODE_COUNT:
         raise JafsError(f"too many inodes: {nxt} > {INODE_COUNT}")
 
-    bitmap = [1] * DATA_START + [0] * (total_blocks - DATA_START)
+    dstart = data_start(total_blocks)
+    bitmap = [1] * dstart + [0] * (total_blocks - dstart)
 
     def alloc(n):
         run = 0
         start = None
-        for b in range(DATA_START, total_blocks):
+        for b in range(dstart, total_blocks):
             if not bitmap[b]:
                 run += 1
                 if run == 1:
@@ -139,6 +149,10 @@ def build(files, total_blocks, mtime=None, label="NOVAOS"):
         n.bsize = blocks > DIRECT_BLOCKS
         if n.bsize:
             n.indirect = alloc(1)[0]
+        n.dsize = blocks > DIRECT_BLOCKS + INDIRECT_SPAN
+        if n.dsize:
+            n.dindirect = alloc(1)[0]
+            n.dind_blocks = alloc(INDIRECT_SPAN)   # one block per 128 data blocks
 
     def walk(n):
         yield n
@@ -153,34 +167,43 @@ def build(files, total_blocks, mtime=None, label="NOVAOS"):
 
     img = bytearray(total_blocks * BLOCK)
     sup = struct.pack("<4sHHIIIIIII", MAGIC, VERSION, BLOCK, total_blocks, INODE_COUNT,
-                      INODE_TABLE_BLOCK, BITMAP_BLOCK, DATA_START, ROOT_INODE, mtime)
+                      INODE_TABLE_BLOCK, BITMAP_BLOCK, dstart, ROOT_INODE, mtime)
     img[0:len(sup)] = sup
     img[32:64] = label.encode("utf-8")[:31].ljust(32, b"\0")
 
     for n in [root] + [x for x in walk(root) if x is not root]:
         off = INODE_TABLE_BLOCK * BLOCK + n.inode * INODE_SIZE
-        flags = 1 if n.bsize else 0
+        flags = (1 if n.bsize else 0) | (2 if getattr(n, "dsize", False) else 0)
         direct = n.blocks[:DIRECT_BLOCKS]
         rec = struct.pack("<HHII11I", n.kind, flags, n.size, len(n.blocks),
                           *(direct + [0] * (DIRECT_BLOCKS - len(direct))))
         rec += struct.pack("<III", n.indirect if n.bsize else 0, mtime, n.crc())
         rec += n.name.encode("utf-8")[:NAME_BYTES].ljust(NAME_BYTES + 1, b"\0")
-        rec += b"\0\0\0\0"                               # pad to 128 bytes
+        rec += struct.pack("<I", n.dindirect if getattr(n, "dsize", False) else 0)   # double indirect
         assert len(rec) == INODE_SIZE, len(rec)
         img[off:off + INODE_SIZE] = rec
         for i, blk in enumerate(n.blocks):
             chunk = n.data[i * BLOCK:(i + 1) * BLOCK]
             img[blk * BLOCK:blk * BLOCK + len(chunk)] = chunk
         if n.bsize:
-            ptrs = n.blocks[DIRECT_BLOCKS:]
-            ptr_payload = struct.pack("<%dI" % len(ptrs), *ptrs)
-            img[n.indirect * BLOCK:n.indirect * BLOCK + len(ptr_payload)] = ptr_payload
+            ptrs = n.blocks[DIRECT_BLOCKS:DIRECT_BLOCKS + INDIRECT_SPAN]
+            payload = struct.pack("<%dI" % len(ptrs), *ptrs)
+            img[n.indirect * BLOCK:n.indirect * BLOCK + len(payload)] = payload
+        if getattr(n, "dsize", False):
+            rest = n.blocks[DIRECT_BLOCKS + INDIRECT_SPAN:]
+            dptr = struct.pack("<%dI" % len(n.dind_blocks), *n.dind_blocks)
+            img[n.dindirect * BLOCK:n.dindirect * BLOCK + len(dptr)] = dptr
+            for i, blk in enumerate(n.dind_blocks):
+                sub = rest[i * INDIRECT_SPAN:(i + 1) * INDIRECT_SPAN]
+                payload = struct.pack("<%dI" % len(sub), *sub)
+                img[blk * BLOCK:blk * BLOCK + len(payload)] = payload
 
-    bm = bytearray(BLOCK)
+    nb = bitmap_blocks(total_blocks)
+    bm = bytearray(nb * BLOCK)
     for b, used in enumerate(bitmap):
         if used:
             bm[b // 8] |= 1 << (b % 8)
-    img[BITMAP_BLOCK * BLOCK:BITMAP_BLOCK * BLOCK + BLOCK] = bm
+    img[BITMAP_BLOCK * BLOCK:BITMAP_BLOCK * BLOCK + nb * BLOCK] = bm
 
     return bytes(img), {"total_blocks": total_blocks, "used": sum(bitmap),
                         "inodes": nxt - 1, "version": VERSION}

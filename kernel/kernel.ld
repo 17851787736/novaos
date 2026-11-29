@@ -12,6 +12,10 @@ SECTIONS
     KEEP(*(.init_array))
     __init_array_end = .;
   }
+  /* .bss is NOBITS: nothing to load, so park it above the low 640 KiB memory
+   * map.  The old placement ran past 0xA0000 and into the VGA window / B SS,
+   * which is exactly where the text console and the BIOS keep their buffers. */
+  . = 0x200000;
   . = ALIGN(16);
   __bss_start = .;
   .bss    : { *(COMMON) *(.bss*) }

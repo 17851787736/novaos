@@ -58,7 +58,9 @@ private:
     static const int kInodeSize = 128;
     static const int kDirectBlocks = 11;
     static const int kIndirectSpan = 128;              /* 512 B block / 4 */
-    static const int kMaxBlocks = kDirectBlocks + kIndirectSpan;
+    static const int kDoubleSpan = kIndirectSpan * kIndirectSpan;
+    static const int kMaxBlocks = kDirectBlocks + kIndirectSpan + kDoubleSpan;
+    static const int kBitmapMaxBlocks = 16;            /* 16 blocks cover 65536 blocks (32 MiB) */
     static const int kBlockBytes = 512;
 
     uint32_t lba_ = 0;
@@ -74,19 +76,21 @@ private:
     uint32_t inode_table_ = 1;
     char label_[32] = {};
 
-    uint8_t bitmap_[512] = {};
+    uint8_t bitmap_[kBitmapMaxBlocks * 512] = {};
     uint8_t inodes_[kInodeCount * kInodeSize] = {};
     uint8_t block_[512] = {};
 
     bool read_block(uint32_t block, void* dst);
     bool write_block(uint32_t block, const void* src);
     bool flush_inode(int ino);
+    uint32_t bitmap_blocks() const;
     bool flush_bitmap();
 
     uint16_t inode_type(int ino) const;
     uint32_t inode_size(int ino) const;
     uint32_t inode_block(int ino, int i);
     uint32_t inode_indirect(int ino) const;
+    uint32_t inode_dindirect(int ino) const;
     uint32_t inode_crc(int ino) const;
     uint32_t inode_mtime(int ino) const;
     const char* inode_name(int ino) const;
