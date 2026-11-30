@@ -1,12 +1,12 @@
 /* Extra glyphs baked into the 16x16 font because they appear as file names
  * on disk: 文档 说明 示例 中文 文件管理器 终端 桌面 应用 系统 */
-/* NovaOS 0.9 desktop.
+/* NovaOS 1.0 desktop.
  *
  * One framebuffer, one back buffer, no allocations: the desktop owns the
  * screen while it runs and repaints only the rectangles that changed (0.8).
- * 0.9 adds a keyboard focus: clicking a window raises it and gives it the
- * keys, the file manager can walk into directories and open files, and a
- * third window (the viewer) shows what a file actually contains. */
+ * 0.9 added keyboard focus and the file viewer; 1.0 adds the calculator
+ * window (phone keypad + an advanced row), the apj/usr commands in the
+ * terminal, and a taskbar button per window. */
 #include "gui.hpp"
 #include "gfx.hpp"
 #include "console.hpp"
@@ -15,6 +15,10 @@
 #include "jafs.hpp"
 #include "kstd.hpp"
 #include "hw.hpp"
+#include "calc.hpp"
+#include "say.hpp"
+#include "shell10.hpp"
+#include "users.hpp"
 
 namespace nova {
 
@@ -49,7 +53,7 @@ struct Rect {
     bool inside(int px, int py) const { return px >= x && py >= y && px < x + w && py < y + h; }
 };
 
-enum Kind { KFiles = 0, KTerm = 1, KViewer = 2, kWinCount = 3 };
+enum Kind { KFiles = 0, KTerm = 1, KViewer = 2, KCalc = 3, kWinCount = 4 };
 
 struct Window {
     bool open = false;
@@ -61,7 +65,7 @@ struct Window {
 Window g_win[kWinCount];
 
 /* stacking order, bottom first; the top one owns the keyboard.  -1 = desktop */
-int g_z[kWinCount] = {KFiles, KTerm, KViewer};
+int g_z[kWinCount] = {KFiles, KTerm, KViewer, KCalc};
 int g_focus = -1;
 
 /* ---- file manager: current directory and a cached listing ---- */
@@ -98,8 +102,14 @@ int g_term_n = 0;
 char g_input[80];
 unsigned g_input_n = 0;
 
+/* ---- calculator (1.0): phone-style keypad + an advanced row ---- */
+char g_calc_expr[48] = "";
+char g_calc_out[28] = "0";
+bool g_calc_adv = false;
+bool g_calc_err = false;
+
 /* geometry of the desktop shortcuts, filled by layout() */
-Rect g_icon_files, g_icon_term, g_btn_files, g_btn_term, g_btn_exit, g_btn_power;
+Rect g_icon_files, g_icon_term, g_icon_calc, g_btn_files, g_btn_term, g_btn_calc, g_btn_exit, g_btn_power;
 
 int g_w = 800, g_h = 600;
 const int kTopBar = 26;
@@ -387,7 +397,7 @@ void draw_wallpaper() {
         gfx.draw_text(px / 8, py, wm[i], wm_color, wall_rgb(py * 16));
     }
     int py = (g_h / 2 + 60) / 16;
-    gfx.draw_text((g_w - 80) / 16, py, "NovaOS 0.9", 0x28486A, wall_rgb(py * 16));
+    gfx.draw_text((g_w - 80) / 16, py, "NovaOS 1.0", 0x28486A, wall_rgb(py * 16));
 }
 
 void draw_logo_mark(int x, int y, int s, uint32_t bg) {
@@ -407,7 +417,7 @@ void draw_topbar() {
     gfx.fill_rect(0, 0, g_w, kTopBar, kBar);
     gfx.fill_rect(0, kTopBar - 1, g_w, 1, kBarLine);
     gfx.draw_char(1, 0, 'N', kAccent, kBar);
-    gfx.draw_text(2, 0, "NovaOS 0.9", kText, kBar);
+    gfx.draw_text(2, 0, "NovaOS 1.0", kText, kBar);
     put_utf8(14 * 8, 0, "桌面", kDim, kBar);
 
     int min = 0;
@@ -438,12 +448,16 @@ void draw_taskbar() {
     gfx.fill_rect(0, y, g_w, 1, kBarLine);
     g_btn_files = Rect{6, y + 4, 96, 22};
     g_btn_term = Rect{108, y + 4, 96, 22};
+    g_btn_calc = Rect{210, y + 4, 76, 22};
     uint32_t bf = (g_focus == KFiles) ? 0x1B4159 : kBtn;
     uint32_t bt = (g_focus == KTerm) ? 0x1B4159 : kBtn;
+    uint32_t bc = (g_focus == KCalc) ? 0x1B4159 : kBtn;
     gfx.fill_rect(g_btn_files.x, g_btn_files.y, g_btn_files.w, g_btn_files.h, bf);
     gfx.fill_rect(g_btn_term.x, g_btn_term.y, g_btn_term.w, g_btn_term.h, bt);
     put_utf8(g_btn_files.x + 10, g_btn_files.y + 3, "文件管理器", kText, (g_focus == KFiles) ? 0x1B4159 : kBtn);
     put_utf8(g_btn_term.x + 26, g_btn_term.y + 3, "终端", kText, (g_focus == KTerm) ? 0x1B4159 : kBtn);
+    gfx.fill_rect(g_btn_calc.x, g_btn_calc.y, g_btn_calc.w, g_btn_calc.h, bc);
+    put_utf8(g_btn_calc.x + 14, g_btn_calc.y + 3, "计算器", kText, bc);
     put_utf8(g_w - 200, y + 7, "单击快捷方式打开", kDim, kBar);
 }
 
@@ -451,7 +465,15 @@ void draw_icon(const Rect& r, int kind, const char* label) {
     gfx.fill_rect(r.x, r.y, r.w, r.h, kIconBg);
     gfx.frame_rect(r.x, r.y, r.w, r.h, 0x24506B);
     gfx.frame_rect(r.x + 1, r.y + 1, r.w - 2, r.h - 2, 0x0F2738);
-    if (kind == KFiles) {
+    if (kind == KCalc) {
+        /* a phone-style keypad: a screen strip and a 3x3 grid of keys */
+        int bx = r.x + 14, by = r.y + 12;
+        gfx.fill_rect(bx, by, r.w - 28, 14, 0x081A26);
+        gfx.fill_rect(bx + 2, by + 12, r.w - 32, 1, kAccent);
+        for (int row = 0; row < 3; ++row)
+            for (int col = 0; col < 3; ++col)
+                gfx.fill_rect(bx + 2 + col * 12, by + 20 + row * 8, 9, 6, 0x9FE0FF);
+    } else if (kind == KFiles) {
         /* a drawer: lid, body and two folders */
         int bx = r.x + 12, by = r.y + 14;
         gfx.fill_rect(bx, by + 8, r.w - 24, r.h - 26, 0x2A6C8F);
@@ -498,6 +520,182 @@ int files_rows(Window& w) {
     return rows < 1 ? 1 : rows;
 }
 
+
+/* ---------------------------------------------------------------- */
+/* calculator window                                                 */
+/* ---------------------------------------------------------------- */
+const int kCalcCols = 4;
+int calc_rows() { return g_calc_adv ? 6 : 5; }
+
+/* "+ - * / % ^ ( )" keys plus digits, Enter-style equals and backspace. */
+const char* calc_key(int row, int col) {
+    static const char* basic[5][4] = {
+        {"C", "(", ")", "/"},
+        {"7", "8", "9", "*"},
+        {"4", "5", "6", "-"},
+        {"1", "2", "3", "+"},
+        {"0", ".", "=", "退格"},
+    };
+    static const char* adv[1][4] = {{"sqrt", "^", "%", "abs"}};
+    if (g_calc_adv && row == 0) return adv[0][col];
+    int r = g_calc_adv ? row - 1 : row;
+    if (r < 0 || r > 4 || col < 0 || col >= kCalcCols) return "";
+    return basic[r][col];
+}
+
+Rect calc_display_rect() {
+    Window& w = g_win[KCalc];
+    return Rect{w.r.x + 10, w.r.y + 22, w.r.w - 92, 48};
+}
+
+Rect calc_key_rect(int row, int col) {
+    Window& w = g_win[KCalc];
+    int pad = 10, gap = 6;
+    int top = w.r.y + 22 + 48 + 10;
+    int rows = calc_rows();
+    int bw = (w.r.w - 2 * pad - (kCalcCols - 1) * gap) / kCalcCols;
+    int bh = (w.r.h - (top - w.r.y) - pad - (rows - 1) * gap) / rows;
+    return Rect{w.r.x + pad + col * (bw + gap), top + row * (bh + gap), bw, bh};
+}
+
+/* the 高级 toggle sits in the display corner */
+Rect calc_adv_rect() {
+    Window& w = g_win[KCalc];
+    return Rect{w.r.x + w.r.w - 76, w.r.y + 34, 66, 24};
+}
+
+void calc_append(const char* text) {
+    unsigned n = kstd::strlen(g_calc_expr);
+    for (const char* p = text; *p && n + 2 < sizeof(g_calc_expr); ++p) g_calc_expr[n++] = *p;
+    g_calc_expr[n] = 0;
+}
+
+void calc_backspace() {
+    unsigned n = kstd::strlen(g_calc_expr);
+    if (n) g_calc_expr[--n] = 0;
+}
+
+void calc_equals() {
+    if (!g_calc_expr[0]) { kstd::copy(g_calc_out, "0", sizeof(g_calc_out)); return; }
+    double v = 0;
+    char err[32] = {};
+    if (!calc_eval(g_calc_expr, &v, err, sizeof(err))) {
+        g_calc_err = true;
+        kstd::copy(g_calc_out, err, sizeof(g_calc_out));
+        return;
+    }
+    g_calc_err = false;
+    calc_format(g_calc_out, sizeof(g_calc_out), v);
+}
+
+void calc_press(const char* key) {
+    if (!key[0]) return;
+    if (kstd::strcmp(key, "C") == 0) {
+        g_calc_expr[0] = 0;
+        kstd::copy(g_calc_out, "0", sizeof(g_calc_out));
+        g_calc_err = false;
+    } else if (kstd::strcmp(key, "退格") == 0) {
+        calc_backspace();
+    } else if (kstd::strcmp(key, "=") == 0) {
+        calc_equals();
+    } else if (kstd::strcmp(key, "sqrt") == 0) {
+        calc_append("sqrt(");
+    } else if (kstd::strcmp(key, "abs") == 0) {
+        calc_append("abs(");
+    } else {
+        calc_append(key);
+    }
+}
+
+void draw_calc() {
+    Window& w = g_win[KCalc];
+    Rect& r = w.r;
+    Rect d = calc_display_rect();
+    gfx.fill_rect(d.x, d.y, d.w, d.h, 0x081A26);
+    gfx.frame_rect(d.x, d.y, d.w, d.h, 0x24506B);
+
+    /* expression, right aligned, one 8x16 cell per byte */
+    int cells = (int)kstd::strlen(g_calc_expr);
+    int maxc = (d.w - 12) / 8;
+    int skip = cells > maxc ? cells - maxc : 0;
+    char shown[48];
+    kstd::copy(shown, g_calc_expr + skip, sizeof(shown));
+    int nx = d.x + 6 + (maxc - (int)kstd::strlen(shown)) * 8;
+    gfx.draw_text(nx / 8, (d.y + 6) / 16, shown, kAccent, 0x081A26);
+    /* result */
+    const char* out = g_calc_out;
+    int oc = (int)kstd::strlen(out);
+    int ox = d.x + d.w - 8 - oc * 8;
+    gfx.draw_text(ox / 8, (d.y + 28) / 16, out, g_calc_err ? 0xE07070 : kText, 0x081A26);
+
+    /* 高级 toggle */
+    Rect ab = calc_adv_rect();
+    gfx.fill_rect(ab.x, ab.y, ab.w, ab.h, g_calc_adv ? kAccent : kBtn);
+    put_utf8(ab.x + 6, ab.y + 2, g_calc_adv ? "高级 开" : "高级 关",
+             g_calc_adv ? 0x081A26 : kText, g_calc_adv ? kAccent : kBtn);
+
+    int rows = calc_rows();
+    for (int row = 0; row < rows; ++row) {
+        for (int col = 0; col < kCalcCols; ++col) {
+            const char* key = calc_key(row, col);
+            Rect k = calc_key_rect(row, col);
+            bool is_eq = kstd::strcmp(key, "=") == 0;
+            uint32_t bg = is_eq ? kAccent : kBtn;
+            uint32_t fg = is_eq ? 0x081A26 : kText;
+            gfx.fill_rect(k.x, k.y, k.w, k.h, bg);
+            gfx.frame_rect(k.x, k.y, k.w, k.h, 0x24506B);
+            if (kstd::strcmp(key, "退格") == 0 || kstd::strcmp(key, "高级 开") == 0) {
+                put_utf8(k.x + (k.w - 32) / 2, k.y + (k.h - 16) / 2, key, fg, bg);
+            } else if (*key) {
+                int kc = (int)kstd::strlen(key);
+                gfx.draw_text((k.x + (k.w - kc * 8) / 2) / 8, (k.y + (k.h - 16) / 2) / 16,
+                              key, fg, bg);
+            }
+        }
+    }
+}
+
+/* mouse press inside the calculator: returns true when it was consumed */
+bool calc_click(int px, int py) {
+    Window& w = g_win[KCalc];
+    if (!w.open || !w.r.inside(px, py)) return false;
+    if (calc_adv_rect().inside(px, py)) {
+        g_calc_adv = !g_calc_adv;
+        return true;
+    }
+    int rows = calc_rows();
+    for (int row = 0; row < rows; ++row)
+        for (int col = 0; col < kCalcCols; ++col) {
+            Rect k = calc_key_rect(row, col);
+            if (!k.inside(px, py)) continue;
+            calc_press(calc_key(row, col));
+            return true;
+        }
+    return true;
+}
+
+/* keyboard input for the calculator window */
+bool calc_key_input(int k) {
+    if (k == '\t') { g_calc_adv = !g_calc_adv; return true; }
+    if (k == 'c' || k == 'C') { g_calc_expr[0] = 0; kstd::copy(g_calc_out, "0", sizeof(g_calc_out)); return true; }
+    if (k == 's' || k == 'S') { calc_append("sqrt("); return true; }
+    if (k == 'a' || k == 'A') { calc_append("abs("); return true; }
+    if (k == '\n') { calc_equals(); return true; }
+    if (k == '\b') { calc_backspace(); return true; }
+    if (k >= '0' && k <= '9') {
+        char d[2] = {(char)k, 0};
+        calc_append(d);
+        return true;
+    }
+    char o[2] = {(char)k, 0};
+    if (k == '+' || k == '-' || k == '*' || k == '/' || k == '^' ||
+        k == '%' || k == '(' || k == ')' || k == '.') {
+        calc_append(o);
+        return true;
+    }
+    return false;
+}
+
 void draw_window(int idx) {
     Window& w = g_win[idx];
     if (!w.open) return;
@@ -509,14 +707,18 @@ void draw_window(int idx) {
     gfx.fill_rect(r.x, r.y, r.w, 16, tb);
     gfx.frame_rect(r.x, r.y, r.w, r.h, active ? 0x2C5E7C : 0x183448);
 
-    const char* title = idx == KFiles ? "文件管理器" : idx == KTerm ? "终端" : "文件查看器";
+    const char* title = idx == KFiles ? "文件管理器"
+                      : idx == KTerm ? "终端"
+                      : idx == KCalc ? "计算器" : "文件查看器";
     put_utf8(r.x + 8, r.y, title, active ? kText : kDim, tb);
     /* close button */
     gfx.fill_rect(r.x + r.w - 16, r.y, 16, 16, kClose);
     gfx.draw_char((r.x + r.w - 16) / 8, r.y / 16, 'x', 0xFFFFFF, kClose);
 
     int cx = r.x + 8, cy = r.y + 16;
-    if (idx == KFiles) {
+    if (idx == KCalc) {
+        draw_calc();
+    } else if (idx == KFiles) {
         cy += 4;
         put_utf8(cx, cy, g_dir, kAccent, kWinBody);
         char cnt[16];
@@ -617,6 +819,7 @@ void paint_region() {
     draw_wallpaper();
     draw_icon(g_icon_files, KFiles, "文件管理器");
     draw_icon(g_icon_term, KTerm, "终端");
+    draw_icon(g_icon_calc, KCalc, "计算器");
     for (int i = 0; i < kWinCount; ++i) draw_window(g_z[i]);
     draw_topbar();
     draw_taskbar();
@@ -674,6 +877,19 @@ void term_ls(const char* path) {
 
 void open_win(int idx);
 
+/* splits the typed line into words for the 1.0 command table */
+int split_words(char* s, char** out, int max) {
+    int n = 0;
+    while (*s && n < max) {
+        while (*s == ' ' || *s == '\t') ++s;
+        if (!*s) break;
+        out[n++] = s;
+        while (*s && *s != ' ' && *s != '\t') ++s;
+        if (*s) *s++ = 0;
+    }
+    return n;
+}
+
 void run_line() {
     g_input[g_input_n] = 0;
     char cmd[80];
@@ -692,11 +908,11 @@ void run_line() {
         return;
     }
     if (kstd::strcmp(cmd, "help") == 0) {
-        term_echo("内置命令：help ver ls app system files view term clear gui off");
+        term_echo("内置命令：help ver ls app system files view term calc clear gui off");
         return;
     }
     if (kstd::strcmp(cmd, "ver") == 0) {
-        term_echo("NovaOS 0.9  桌面终端  (内核 0.9, 800x600)");
+        term_echo("NovaOS 1.0  桌面终端  (内核 1.0, 800x600)");
         return;
     }
     if (kstd::strcmp(cmd, "ls") == 0) { term_ls("/"); return; }
@@ -709,6 +925,31 @@ void run_line() {
         return;
     }
     if (kstd::strcmp(cmd, "term") == 0) { open_win(KTerm); return; }
+    if (kstd::strcmp(cmd, "calc") == 0 || kstd::strcmp(cmd, "计算器") == 0) {
+        open_win(KCalc);                 /* bare word: show the keypad */
+        return;
+    }
+    {
+        /* 1.0: the package / account / calculator commands live in cmds10.cpp
+         * so the text console and this window behave identically.  Their say()
+         * output lands here because run() installed the window sink. */
+        char* words[16];
+        int n = split_words(cmd, words, 15);
+        if (n > 0 && (kstd::strcmp(words[0], "apj") == 0 ||
+                      kstd::strcmp(words[0], "usr") == 0 ||
+                      kstd::strcmp(words[0], "su") == 0 ||
+                      kstd::strcmp(words[0], "whoami") == 0 ||
+                      kstd::strcmp(words[0], "calc") == 0 ||
+                      kstd::strcmp(words[0], "计算器") == 0)) {
+            if (kstd::strcmp(words[0], "apj") == 0) cmd10_apj(n, words);
+            else if (kstd::strcmp(words[0], "usr") == 0) cmd10_usr(n, words);
+            else if (kstd::strcmp(words[0], "su") == 0) cmd10_su(n, words);
+            else if (kstd::strcmp(words[0], "whoami") == 0) cmd10_whoami(n, words);
+            else cmd10_calc(n, words);
+            damage_all();
+            return;
+        }
+    }
     if (cmd[0] == 0) return;
     char msg[80];
     kstd::copy(msg, "  未知命令：", sizeof(msg));
@@ -780,6 +1021,7 @@ bool key(int k) {
     }
     if (g_focus == KFiles) return files_key(k);
     if (g_focus == KViewer) return viewer_key(k);
+    if (g_focus == KCalc) return calc_key_input(k);
     if (g_focus == KTerm) return term_key(k);
     return false;
 }
@@ -794,6 +1036,7 @@ void open_win(int idx) {
     g_win[idx].open = true;
     if (idx == KFiles) g_win[idx].r = Rect{140, 80, 344, 264};
     else if (idx == KTerm) g_win[idx].r = Rect{216, 160, 464, 304};
+    else if (idx == KCalc) g_win[idx].r = Rect{470, 110, 268, 380};
     else g_win[idx].r = Rect{120, 96, 560, 368};
     g_win[idx].r.y &= ~15;
     if (idx == KFiles) { load_dir(); g_win[idx].sel = 0; g_win[idx].top = 0; }
@@ -845,6 +1088,7 @@ bool click(int px, int py) {
             g_grab_x = px - w.r.x; g_grab_y = py - w.r.y;
             return true;
         }
+        if (idx == KCalc) { calc_click(px, py); damage(win_rect(idx)); return true; }
         if (idx == KFiles) {
             int row = files_row_at(px, py);
             if (row >= 0) {
@@ -859,6 +1103,7 @@ bool click(int px, int py) {
     if (g_btn_exit.inside(px, py) || g_btn_power.inside(px, py)) { g_exit = true; return false; }
     if (g_icon_files.inside(px, py) || g_btn_files.inside(px, py)) { open_win(KFiles); return true; }
     if (g_icon_term.inside(px, py) || g_btn_term.inside(px, py)) { open_win(KTerm); return true; }
+    if (g_icon_calc.inside(px, py) || g_btn_calc.inside(px, py)) { open_win(KCalc); return true; }
     /* clicking the wallpaper drops the focus */
     if (g_focus >= 0) {
         if (g_win[g_focus].open) damage(Rect{g_win[g_focus].r.x, g_win[g_focus].r.y, g_win[g_focus].r.w, 20});
@@ -890,8 +1135,9 @@ void layout() {
     int s = 64;
     g_icon_files = Rect{48, 70, s, s};
     g_icon_term = Rect{48 + s + 40, 70, s, s};
+    g_icon_calc = Rect{48 + (s + 40) * 2, 70, s, s};
     for (int i = 0; i < kWinCount; ++i) { g_win[i].open = false; g_win[i].sel = 0; g_win[i].top = 0; }
-    g_z[0] = KFiles; g_z[1] = KTerm; g_z[2] = KViewer;
+    g_z[0] = KFiles; g_z[1] = KTerm; g_z[2] = KViewer; g_z[3] = KCalc;
     g_focus = -1;
     g_dragging = false;
     g_drag_win = -1;
@@ -902,8 +1148,8 @@ void layout() {
     g_ent_dirty = true;
     g_vsize = 0; g_vline_n = 0; g_vname[0] = 0;
     damage_all();
-    append_line("NovaOS 0.9 桌面终端");
-    append_line("可用：help ver ls app system files term clear");
+    append_line("NovaOS 1.0 桌面终端");
+    append_line("可用：help ver ls app system calc apj usr su whoami");
     append_line("点击窗口即可把键盘交给它，Esc 关闭窗口，再按一次退出桌面");
 }
 
@@ -912,8 +1158,17 @@ void layout() {
 bool running() { return gfx.active(); }
 unsigned frames() { return g_frames; }
 
+void term_say(const char* line) { append_line(line); }
+
+void console_say_local(const char* line) {
+    con.set_color(Console::LightGray);
+    con << line << "\n";
+}
+
 bool run(int open_mask) {
     if (!gfx.active() && !enter_gfx()) return false;
+    say_set(term_say);
+    say_set_interactive(false);
     layout();
     if (open_mask & kOpenFiles) open_win(KFiles);
     /* a desktop with no window would have nothing to type into: always give
@@ -952,6 +1207,8 @@ bool run(int open_mask) {
         asm volatile("sti; hlt");
     }
     g_exit = false;
+    say_set(console_say_local);
+    say_set_interactive(true);
     /* the desktop owns the screen; hand it back to the text console */
     if (gfx.active()) {
         mouse.hide();

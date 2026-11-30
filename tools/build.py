@@ -302,9 +302,107 @@ def build_user_programs(stage_dir):
     return produced
 
 
-# --------------------------------------------------------------------------
-# build / test
-# --------------------------------------------------------------------------
+import mkpkg
+
+
+def build_apps_and_packages(tree):
+    """Lay out the 1.0 app tree and build the apj repository.
+
+        /app/sh/CALC.JAJ            the shell calculator (.jaj)
+        /app/graphical/计算器.GUI    desktop launcher descriptor
+        /system/app/{sh,graphical}  where apj drops installed packages
+        /repo/index.txt             package index (name version kind file size)
+        /repo/calc-1.0.jaj.zip      calc v1.0 (sh)
+        /repo/calc-1.1.jaj.zip      calc v1.1 (sh, adds abs()/sqr())
+        /upd/JAVAOS1.1.UPD.ZIP      system overlay: /system/version.txt + boot.cfg
+    """
+    calc_bin = os.path.join(BUILD, "user", "calc.bin")
+    if not os.path.isfile(calc_bin):
+        print("  apps    : no calc binary, skipping the app tree")
+        return
+    code = open(calc_bin, "rb").read()
+
+    # rebuild the .jaj container from the objcopy output (header + entry RVA)
+    elf = os.path.join(BUILD, "user", "calc.elf")
+    rva = None
+    symbols = subprocess.run(["nm", "-n", elf], capture_output=True, text=True, check=True).stdout
+    for line in symbols.splitlines():
+        parts = line.split()
+        if len(parts) == 3 and parts[2] == "_start":
+            rva = int(parts[0], 16) - JAJ_LOAD_BASE
+    if rva is None:
+        print("  apps    : calc.elf has no _start, skipping")
+        return
+    jaj = b"JAJ1" + struct.pack("<I", rva) + code
+
+    app_sh = os.path.join(tree, "app", "sh")
+    app_gui = os.path.join(tree, "app", "graphical")
+    sys_app_sh = os.path.join(tree, "system", "app", "sh")
+    sys_app_gui = os.path.join(tree, "system", "app", "graphical")
+    repo = os.path.join(tree, "repo")
+    upd = os.path.join(tree, "upd")
+    for d in (app_sh, app_gui, sys_app_sh, sys_app_gui, repo, upd):
+        os.makedirs(d, exist_ok=True)
+
+    open(os.path.join(app_sh, "CALC.JAJ"), "wb").write(jaj)
+    open(os.path.join(app_sh, "计算机.TXT"), "w", encoding="utf-8").write(
+        "NovaOS 1.0 命令行计算器\n"
+        "\n"
+        "用法：exec /app/sh/CALC.JAJ (1+2)*3^2\n"
+        "      calc (1+2)*3^2            内置同名命令，结果一致\n"
+        "\n"
+        "支持 + - * / % ^ 括号 sqrt() abs() sqr()，结果为整数时不带小数点。\n")
+    open(os.path.join(app_gui, "计算器.GUI"), "w", encoding="utf-8").write(
+        "# NovaOS GUI app descriptor, one key per line\n"
+        "name=计算器\n"
+        "kind=builtin-gui\n"
+        "open=calc\n"
+        "modes=basic,advanced\n")
+
+    # packages: the same program, two versions, so version pinning is visible
+    pkg_10 = mkpkg.store_zip([
+        ("manifest.txt", mkpkg.manifest("calc", "v1.0", "sh", "CALC.JAJ")),
+        ("CALC.JAJ", jaj),
+    ])
+    pkg_11 = mkpkg.store_zip([
+        ("manifest.txt", mkpkg.manifest("calc", "v1.1", "sh", "CALC.JAJ")),
+        ("CALC.JAJ", jaj),
+    ])
+    open(os.path.join(repo, "calc-1.0.jaj.zip"), "wb").write(pkg_10)
+    open(os.path.join(repo, "calc-1.1.jaj.zip"), "wb").write(pkg_11)
+    open(os.path.join(repo, "README.TXT"), "w", encoding="utf-8").write(
+        "NovaOS apj repository\n"
+        "===================\n"
+        "index.txt lists: name version kind file size\n"
+        "Packages are STORE-only zip archives with manifest.txt inside.\n"
+        "apj install [v<ver>] <app>   install (newest by default)\n"
+        "apj update                   refresh index from this directory\n"
+        "apj updsys v<ver>            apply /upd/JAVAOS<ver>.UPD.ZIP over /system\n")
+    open(os.path.join(repo, "index.txt"), "w", encoding="utf-8").write(
+        "# name version kind file size\n"
+        "calc v1.0 sh calc-1.0.jaj.zip {} \n"
+        "calc v1.1 sh calc-1.1.jaj.zip {} \n".format(len(pkg_10), len(pkg_11)))
+
+    # system overlay for 1.1
+    overlay = mkpkg.store_zip([
+        ("version.txt", b"NovaOS 1.1 (system overlay applied by apj updsys)\n"),
+        ("boot.cfg", b"version=1.1\nui=dirty-rect presenter, apj packages, accounts, calculator\n"),
+    ])
+    open(os.path.join(upd, "JAVAOS1.1.UPD.ZIP"), "wb").write(overlay)
+    open(os.path.join(upd, "README.TXT"), "w", encoding="utf-8").write(
+        "System updates live here as JAVAOS<version>.UPD.ZIP.\n"
+        "apj updsys v1.1 unpacks JAVAOS1.1.UPD.ZIP and covers /system with it.\n")
+
+    open(os.path.join(tree, "system", "app", "README.TXT"), "w", encoding="utf-8").write(
+        "Third-party apps installed by apj land here:\n"
+        "  sh/        command-line programs (.jaj run from the shell)\n"
+        "  graphical/ windowed programs\n"
+        "installed.txt keeps the name, version and kind of every installed app.\n")
+
+    print("  apps    : /app/sh/CALC.JAJ ({} bytes), /repo 2 packages, /upd 1 overlay"
+          .format(len(jaj)))
+
+
 def build(args):
     os.makedirs(BUILD, exist_ok=True)
     objs = []
@@ -403,6 +501,9 @@ def build(args):
         src = os.path.join(STAGE, name)
         if os.path.isfile(src):
             shutil.copyfile(src, os.path.join(jafs_tree, name))
+
+    # --- 1.0: app tree, package repository and the system updater -----
+    build_apps_and_packages(jafs_tree)
     try:
         jimg, jstats = jafslib.build_tree(jafs_tree, JAFS_SECTORS, label="NOVAOS JAFS")
         with open(IMAGE, "r+b") as f:

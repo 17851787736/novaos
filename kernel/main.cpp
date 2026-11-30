@@ -25,6 +25,12 @@
 #include "sector.hpp"
 #include "gfx.hpp"
 #include "gui.hpp"
+#include "say.hpp"
+#include "users.hpp"
+#include "pkg.hpp"
+#include "calc.hpp"
+#include "shell10.hpp"
+#include "io.hpp"
 
 namespace nova {
 
@@ -111,6 +117,7 @@ void cmd_jput(int argc, char** argv);
 void cmd_cdls(int argc, char** argv);
 void cmd_cdcat(int argc, char** argv);
 
+
 const Command kCommands[] = {
     {"help", "help", "list all commands, 8 per page", "列出全部命令，每 8 条一页", cmd_help},
     {"clear", "clear", "clear the screen", "清屏", cmd_clear},
@@ -158,6 +165,11 @@ const Command kCommands[] = {
     {"sound", "sound", "Sound Blaster 16 state", "Sound Blaster 16 状态", cmd_sound},
     {"wav", "wav <file>", "play a PCM WAV from the disk", "播放磁盘上的 PCM WAV", cmd_wav},
     {"mp3", "mp3 <file>", "decode + play an MP3 (minimp3)", "用 minimp3 解码播放 MP3", cmd_mp3},
+    {"apj", "apj list|install|update|updsys", "1.0 package manager (admin only)", "1.0 包管理器：安装/更新/系统升级（仅管理员）", cmd10_apj},
+    {"usr", "usr add <name>|usr list", "accounts: add a user, list them", "用户管理：新建用户 / 列出用户", cmd10_usr},
+    {"su", "su <name>", "switch account", "切换账户", cmd10_su},
+    {"whoami", "whoami", "current account and level", "当前账户与权限等级", cmd10_whoami},
+    {"calc", "calc <expr>", "evaluate an arithmetic expression", "计算算式（支持括号、乘方、sqrt）", cmd10_calc},
     {"jinfo", "jinfo", "JAFS superblock / free space", "JAFS 超级块与剩余空间", cmd_jinfo},
     {"jls", "jls [dir]", "list files in JAFS", "列出 JAFS 文件", cmd_jls},
     {"jstat", "jstat <file>", "inode details of a JAFS file", "JAFS 文件 inode 详情", cmd_jstat},
@@ -197,6 +209,34 @@ void erase_chars(unsigned n) {
 }
 
 void mouse_hide() { mouse.hide(); }
+
+/* 1.0: the console is the say() sink and the only place that can ask for a
+ * password.  read_secret echoes '*' so a password never lands on screen. */
+int wait_key();
+bool read_line(char* out);
+void console_say_line(const char* line) {
+    con << line << "\n";
+}
+
+bool read_secret(char* out, int cap, int* was_empty) {
+    int len = 0;
+    out[0] = 0;
+    for (;;) {
+        int k = wait_key();
+        if (k == '\n') { con << "\n"; if (was_empty) *was_empty = (len == 0); return true; }
+        if (k == 3) { con << "^C\n"; out[0] = 0; if (was_empty) *was_empty = true; return false; }
+        if (k == '\b') { if (len) { --len; out[len] = 0; con << "\b \b"; } continue; }
+        if (k >= 32 && k < 127 && len + 1 < cap) { out[len++] = (char)k; out[len] = 0; con << '*'; }
+    }
+}
+
+bool io_line(char* out) { return read_line(out); }
+
+void io_yellow(const char* text) {
+    con.set_color(Console::Yellow);
+    con << text;
+    con.set_color(Console::LightGray);
+}
 
 int wait_key() {
     int k;
@@ -434,7 +474,7 @@ void cmd_echo(int argc, char** argv) {
 void cmd_banner(int, char**);
 
 void cmd_ver(int, char**) {
-    con << "NovaOS 0.9\n";
+    con << "NovaOS 1.0\n";
     con << "  kernel   : 32-bit x86, freestanding C++ (" << __VERSION__ << ")\n";
     con << "  loaded at: 0x10000, end 0x";
     con.write_hex((uint32_t)&_kernel_end);
@@ -452,6 +492,8 @@ void cmd_ver(int, char**) {
            "             copied, clock repaints 8 cells, 'fps' + 'mem' show the numbers\n";
     con << "  v0.9     : keyboard focus + raise on click, file manager walks into\n"
            "             directories, third window views file contents, scrollbars\n";
+    con << "  v1.0     : apj package manager (zip packages -> /system/app), accounts\n"
+           "             (usr/su/whoami), calculator (shell + desktop window)\n";
 }
 
 void cmd_uptime(int, char**) {
@@ -1228,7 +1270,7 @@ void cmd_demo(int, char**) {
     gfx.clear(0x101820);
     for (int i = 0; i < 16; ++i)
         gfx.fill_rect(16 + i * 38, 24, 36, 40, Gfx::palette((uint8_t)i));
-    gfx.draw_text(2, 5, "NovaOS 0.9  windowed desktop, app/ + system/ tree", 0xFFFFFF, 0x101820);
+    gfx.draw_text(2, 5, "NovaOS 1.0  windowed desktop, apj + accounts", 0xFFFFFF, 0x101820);
     gfx.draw_text(2, 6, "16-colour palette, rects, lines, 8x16 font", 0x9FE0FF, 0x101820);
     for (int i = 0; i < 40; ++i) {
         uint32_t c = ((uint32_t)(i * 6) << 16) | ((uint32_t)(255 - i * 6) << 8) | 0x60;
@@ -1719,7 +1761,7 @@ void cmd_sh(int argc, char** argv) {
 void banner() {
     con.set_color(Console::LightCyan);
     con << "  +--------------------------------------------------------------+\n"
-           "  |  NovaOS 0.9  a small x86 kernel with a C++ shell           |\n"
+           "  |  NovaOS 1.0  apj packages, accounts, calculator             |\n"
            "  |  gfx / floppy / cd / sound - PS/2 - FAT12 - JAFS             |\n"
            "  |  type 'help' to list commands      build " NOVA_BUILD_STAMP "          |\n"
            "  +--------------------------------------------------------------+\n";
@@ -1789,7 +1831,7 @@ static void boot_emblem() {
     con << "\n";
     for (int i = 0; i < 5; ++i) con << "     " << art[i] << "\n";
     con.set_color(Console::Cyan);
-    con << "     " << "N O V A   O S   0 . 9   /   x 8 6   k e r n e l" << "\n";
+    con << "     " << "N O V A   O S   1 . 0   /   x 8 6   k e r n e l" << "\n";
     con.set_color(Console::DarkGray);
     con << "     " << "================================================" << "\n";
     con.set_color(Console::LightGray);
@@ -1876,6 +1918,23 @@ extern "C" void kmain() {
     }
     con.set_color(Console::LightGray);
     if (jafs.mounted()) ensure_system_layout();
+
+    /* 1.0: accounts and the package index are part of the boot, not of a
+     * command: you land in the admin account, as the spec asks. */
+    say_set(console_say_line);
+    say_set_interactive(true);
+    io_read_line = io_line;
+    io_read_secret = read_secret;
+    io_warn = io_yellow;
+    if (jafs.mounted()) {
+        users.load();
+        pkg.scan("/repo");
+        con << " apj: " << pkg.count() << " package(s) in " << pkg.repo()
+            << "   login: " << users.me().name << " (" << users.level_name(users.me().level) << ")\n";
+        int installed = pkg.installed_count();
+        con << " acct: " << users.count() << " account(s), " << installed << " app(s) installed"
+            << (installed ? "" : " - try 'apj install calc'") << "\n";
+    }
     con << "\n";
 
     shell_loop();

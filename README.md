@@ -5,14 +5,13 @@
 不需要 GRUB、不需要 nasm、不需要 libc，一条命令编译出可直接引导的 `novaos.img`，
 在 iOS/iPadOS 的 **UTM（QEMU）** 里启动。
 
-当前版本 **0.9**：**桌面能点了**。**整块硬盘只剩一块 JAFS 分区，而且是唯一的可启动（活动）分区**。
-FAT12 彻底从硬盘上消失（只剩软盘镜像里那个 1.44 MB 的 superfloppy 还用它），
-系统文件（`app/`、`system/`、`文档/`、`说明.TXT`）全部住在 JAFS 里；
-JAFS 从 1 MiB 长到 **7 MiB（14336 块）**，把原来空着的 3 MiB 也吃掉了；
-单文件上限从 71 KB 抬到 **8 MiB**（三级块寻址：11 直接 + 1 间接 + 1 双间接，位图扩到 16 块 = 32 MiB 盘）；
-MBR 条目打上 `0x80` 活动标志，DiskGenius 那种"没有活动扇区无法启动"的告警没有了。
+当前版本 **1.0**：**第一个正式版 —— 有了包管理器和账号系统**，桌面上多了第三个窗口：计算器。
+`apj` 从 `/repo` 装 `.jaj.zip` 包（解压出的 `.jaj` 自动登记到 `/system/app/sh` 或 `/system/app/graphical`），
+`apj updsys v<ver>` 用 `/upd` 里的整包覆盖 `/system`；`usr add` / `su` / `whoami` 管三级账号
+（admin / user / guest），只有 admin 能用 `apj`，来宾和普通用户会被 `apj: permission denied (admin only)` 挡住。
+系统目录新开 `/system/app/` 专门放第三方 app，`/app/sh/` 放命令行程序、`/app/graphical/` 放图形程序。
 
-0.7 是桌面：`gui on` 切到 800×600×32 双缓冲桌面，`gui off` 回文本终端；
+0.9 是桌面能用了。`gui on` 切到 800×600×32 双缓冲桌面，`gui off` 回文本终端；
 桌面上两个真快捷方式（**文件管理器**、**终端**），点开是可拖动、可关闭的窗口；
 根目录 `app/`（放程序）和 `system/`（放内核与机器配置）在构建镜像时就写进 JAFS；
 开机第一屏是 NovaOS 自己的徽标（`N O V A   O S` 方块字标）。
@@ -58,6 +57,62 @@ MBR 条目打上 `0x80` 活动标志，DiskGenius 那种"没有活动扇区无�
 ![back to text](docs/screenshot-back-to-text-07.png)
 
 ![boot emblem](docs/screenshot-boot-emblem-07.png)
+
+---
+
+## 1.0 第一个正式版：apj 包管理器 + 账号系统 + 计算器
+
+0.9 的桌面上只有文件管理器、终端、文件查看器三个窗口，程序只能靠构建时写进镜像。
+1.0 把"装东西"和"换个人用"这两件事补上，同时给桌面加了第三个能算数的窗口。
+
+![desktop 1.0](docs/screenshot-10-desktop.png)
+
+![apj install](docs/screenshot-10-apj.png)
+
+![usr add](docs/screenshot-10-usr-add.png)
+
+![calc advanced](docs/screenshot-10-calc-advanced.png)
+
+### apj：装包、看仓库、升级系统
+
+- 仓库就是 JAFS 里的 `/repo/`：`index.txt` 一行一个包（`name version kind file size`），
+  旁边躺着 `calc-1.0.jaj.zip`、`calc-1.1.jaj.zip` 这种包体。`apj list` 把两个版本都列出来，
+  已装的标 `installed`，没装的标 `available`。
+- `apj install calc` 取最新版本（按版本号比较，不是按文件名），装完打印
+  `apj: calc installed -> /system/app/sh v1.1`；`apj install v1.0 calc` 钉住老版本；
+  版本不存在说 `no such version: v0.9`，包不存在说 `no such app: foo`，全是英文。
+- 包格式是 `名称-版本.jaj.zip`，只允许 STORE（不压缩）条目 —— 内核里那套 ZIP 读取
+  只认中央目录 + 本地头 + 原样拷贝数据，24 KiB 静态缓冲，不 malloc。
+  解出来的 `.jaj` 由安装流程直接写进 `/system/app/<kind>/`，同时登记进
+  `/system/app/installed.txt`（`name<TAB>version<TAB>kind`）。`kind` 决定去处：
+  `sh` → `/system/app/sh`，`graphical` → `/system/app/graphical`。
+- `apj updsys v1.1` 从 `/upd/JAVAOS1.1.UPD.ZIP` 解出整包覆盖 `/system`
+  （把 `.upd.zip` 当成普通 zip 看，里面是 `version.txt`、`boot.cfg` 这类系统文件）。
+  实测升级后 `cat /system/version.txt` 变成 `NovaOS 1.1 (system overlay applied by apj updsys)`。
+- `apj update` 重新扫一遍 `/repo/index.txt`，不用重启就能看到新扔进仓库的包。
+
+### 账号：admin / user / guest
+
+- 账号表落在 `/system/users.txt`，一行一个 `name:level:hash`，`level` 是
+  `admin` / `user` / `guest`，`hash` 是 FNV-1a 32 位十六进制（空密码写 `-`）。
+  第一次开机表不存在就自动装 `admin`（无密码）和 `guest`，默认登录 `admin`。
+- `usr add <name>` 连问三句：密码、确认密码、权限等级。密码直接回车就是不设密码，
+  这时先弹一条黄色警告 `warning: no password typed - the account will have no password`，
+  再问 `type YES or NO (Enter = YES)`，回车默认 YES 继续建号。
+- `usr list` 列出所有账号和当前是谁；`su <name>` 切账号；`whoami` 报当前身份。
+  切到 `guest` 或普通用户后 `apj` 一律拒绝（`apj: permission denied (admin only)`），
+  只有 `admin` 能装包、能改系统。
+
+### 计算器：命令行一个，桌面一个
+
+- `/app/sh/CALC.JAJ` 是命令行计算器，语法是 `calc <算式>`（也可以装好后直接跑 `.jaj`）：
+  支持 `+ - * / % ^`、括号、`sqrt()`、`abs()`、`sqr()`，乘方右结合、非整数指数走 exp/ln 近似。
+  数字格式化是自己写的（整数直接打，超过 2^31 走 `1.234567890e+18` 科学记数）。
+  `calc (1+2)*3^2` 打 `27`。
+- 桌面第三个图标「计算器」打开的是手机式窗口：上面一行算式、中间结果、4×5 键盘
+  （`C ( ) /` / `7 8 9 *` / `4 5 6 -` / `1 2 3 +` / `0 . = 退格`），右上角
+  「高级 开/关」按钮一点，顶上多出 `sqrt ^ % abs` 一排。键盘也能直接输入（Tab 切高级，
+  `C` 或 `c` 清空，`s` 插 `sqrt(`，`a` 插 `abs(`，回车求值），所以 qemu 里不发鼠标也能算。
 
 ---
 
