@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NovaOS &mdash; run it in the browser</title>
+<style>
+  :root { --bg:#04080d; --panel:#0a1420; --line:#16303f; --fg:#cfe9f7; --dim:#7c9db3; --accent:#41e0c0; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.6 -apple-system,"Segoe UI","Noto Sans SC",sans-serif; }
+  .bar { display:flex; flex-wrap:wrap; gap:10px; align-items:center; padding:14px 18px; border-bottom:1px solid var(--line); background:#06101a; }
+  .bar b { font-size:17px; letter-spacing:.5px; }
+  .bar .tag { color:var(--dim); font-size:13px; }
+  select, a.btn { background:#0d1c29; color:var(--fg); border:1px solid var(--line); border-radius:8px;
+                 padding:7px 11px; font-size:14px; text-decoration:none; }
+  a.btn:hover, select:hover { border-color:var(--accent); color:var(--accent); }
+  a.primary { background:var(--accent); color:#04140f; border-color:var(--accent); font-weight:600; }
+  #stage { display:flex; justify-content:center; padding:16px; }
+  #screen_container { background:#000; border:1px solid var(--line); border-radius:8px; overflow:hidden;
+                      width:min(94vw, 880px); box-shadow:0 10px 40px rgba(0,0,0,.6); }
+  #screen_container > div { white-space:pre; font:12px/12px "DejaVu Sans Mono",monospace; color:#ddd; }
+  #screen_container canvas { display:block; image-rendering:pixelated; width:100%; height:auto; }
+  #hint { color:var(--dim); font-size:13px; padding:0 18px 26px; }
+  .keys { display:flex; gap:8px; flex-wrap:wrap; padding:0 18px 8px; }
+  .keys button { background:#0d1c29; border:1px solid var(--line); color:var(--fg); border-radius:8px; padding:6px 12px; font-size:13px; cursor:pointer; }
+</style>
+</head>
+<body>
+
+<div class="bar">
+  <b>NovaOS</b>
+  <span class="tag">running in the browser via v86 &mdash; pick any release</span>
+  <select id="pick"></select>
+  <a class="btn" id="dl" href="#">Download .img</a>
+  <a class="btn" href="index.html">&larr; back</a>
+  <a class="btn" id="reload" href="#">Restart</a>
+</div>
+
+<div id="stage">
+  <div id="screen_container">
+    <div id="text"></div>
+    <canvas></canvas>
+  </div>
+</div>
+
+<div class="keys">
+  <button id="ktype">Click the screen, then type</button>
+  <button id="reboot">Send Ctrl+Alt+Del</button>
+</div>
+<div id="hint">First boot takes a few seconds: SeaBIOS, then NovaOS' own MBR. After the prompt appears try
+<code>ver</code>, <code>ls</code>, <code>gui on</code> (1.0 only), <code>apj list</code>, <code>usr list</code>, <code>calc (1+2)*3^2</code>.
+On the 1.0 desktop, drag with the left mouse button; <code>Esc</code> goes back to text mode.</div>
+
+<script src="v86/libv86.js"></script>
+<script>
+var VERSIONS = [
+  ["v1.0",  "1.0 — first stable: apj packages, accounts, calculator"],
+  ["v0.9",  "0.9 — keyboard focus, walkable directories, file viewer"],
+  ["v0.8",  "0.8 — partial-screen presenter, fps / mem"],
+  ["v0.7.5","0.7.5 — the whole disk is one JAFS partition"],
+  ["v0.7.1","0.7.1 — Chinese only in help zh and the desktop"],
+  ["v0.7",  "0.7 — windowed desktop, app/ and system/ trees"],
+  ["v0.6",  "0.6 — double-buffered 800&times;600 framebuffer"],
+  ["v0.5",  "0.5 — JAFS gets its own partition"],
+  ["v0.4",  "0.4 — paged help, writable JAFS, Chinese UI"],
+  ["v0.3",  "0.3 — linear framebuffer, floppy, CD, sound"],
+  ["v0.2",  "0.2 — FAT12, PS/2 mouse, .jaj program loading"],
+  ["v0.1",  "0.1 — boot sector, kernel, shell"]
+];
+
+var pick = document.getElementById("pick");
+VERSIONS.forEach(function (v) {
+  var o = document.createElement("option");
+  o.value = v[0]; o.textContent = v[1];
+  pick.appendChild(o);
+});
+
+var emulator = null;
+
+function tag() {
+  var q = new URLSearchParams(location.search).get("v");
+  for (var i = 0; i < VERSIONS.length; i++) if (VERSIONS[i][0] === q) return q;
+  return "v1.0";
+}
+
+function downloadUrl(t) {
+  return "https://github.com/17851787736/novaos/releases/download/" + t + "/novaos.img";
+}
+
+function showMsg(t) { document.getElementById("text").textContent = t; }
+
+async function boot() {
+  var t = tag();
+  pick.value = t;
+  document.getElementById("dl").href = downloadUrl(t);
+  if (emulator) { try { emulator.destroy(); } catch (e) {} emulator = null; }
+  showMsg("loading " + t + " ...");
+  var url = "roms/" + t + ".img.gz";
+  try {
+    var res = await fetch(url, { cache: "no-cache" });
+    if (!res.ok) throw new Error(url + " -> " + res.status);
+    var gz = await res.arrayBuffer();
+    var raw;
+    if (typeof DecompressionStream === "function") {
+      raw = await new Response(new Blob([gz]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
+    } else {
+      throw new Error("this browser has no DecompressionStream; use Chrome, Edge or Firefox 113+");
+    }
+  } catch (e) {
+    showMsg("can't load the disk image: " + e.message + "\n\nUse the Download button instead, or try a newer browser.");
+    return;
+  }
+  showMsg("");
+  emulator = new V86({
+    wasm_path: "v86/v86.wasm",
+    memory_size: 64 * 1024 * 1024,
+    vga_memory_size: 8 * 1024 * 1024,
+    bios: { url: "v86/seabios.bin" },
+    vga_bios: { url: "v86/vgabios.bin" },
+    hda: { buffer: raw },   /* v86 wraps the ArrayBuffer in its own disk object */
+    cdrom: { buffer: new ArrayBuffer(512) }, /* an empty CD keeps v86 from probing an undefined url */
+    autostart: true,
+    screen_container: document.getElementById("screen_container")
+  });
+}
+
+pick.addEventListener("change", function () {
+  var t = pick.value;
+  history.replaceState(null, "", "?v=" + t);
+  boot();
+});
+
+document.getElementById("reload").addEventListener("click", function (e) { e.preventDefault(); boot(); });
+
+document.getElementById("ktype").addEventListener("click", function () {
+  var c = document.querySelector("#screen_container canvas");
+  if (c) c.focus();
+  document.getElementById("screen_container").click();
+});
+
+document.getElementById("reboot").addEventListener("click", function () {
+  if (emulator) { emulator.keyboard_send_scancodes([0x1d, 0x38, 0x53, 0xd3, 0xb8, 0x9d]); }
+});
+
+boot();
+</script>
+</body>
+</html>

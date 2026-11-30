@@ -67,10 +67,12 @@
     <div class="badge">N</div>
     <div>
       <h1>NovaOS</h1>
-      <p class="sub">a small 32-bit x86 kernel with a C++ shell &mdash; written from the boot sector up</p>
+      <p class="sub">a small 32-bit x86 kernel with a C++ shell &mdash; written from the boot sector up<br>
+      <b style="color:var(--fg)">1.0 &mdash; first stable release:</b> a package manager, accounts and a calculator</p>
     </div>
     <div class="links">
-      <a class="btn primary" href="https://github.com/17851787736/novaos/releases">Releases</a>
+      <a class="btn primary" href="play.html?v=v1.0">&#9654; Run 1.0 in the browser</a>
+      <a class="btn" href="https://github.com/17851787736/novaos/releases/download/v1.0/novaos.img">Download 1.0 .img</a>
       <a class="btn" href="https://github.com/17851787736/novaos">Source</a>
     </div>
   </header>
@@ -90,7 +92,15 @@
     </div>
     <div class="card">
       <h2>Desktop</h2>
-      <p>800&times;600&times;32 windowed desktop: file manager that walks directories, a file viewer, a terminal, keyboard focus and a partial-screen presenter.</p>
+      <p>800&times;600&times;32 windowed desktop: file manager that walks directories, a file viewer, a terminal, a phone-style calculator with an advanced pad, keyboard focus and a partial-screen presenter.</p>
+    </div>
+    <div class="card">
+      <h2>apj</h2>
+      <p>Its own package manager. <code>apj list</code>, <code>apj install calc</code>, <code>apj install v1.0 calc</code>, <code>apj updsys v1.1</code>. Packages are STORE-only <code>.jaj.zip</code> archives unpacked straight into <code>/system/app/sh</code> or <code>/system/app/graphical</code>.</p>
+    </div>
+    <div class="card">
+      <h2>Accounts</h2>
+      <p><code>usr add</code>, <code>su</code>, <code>whoami</code>. Three levels: admin, user, guest. Only admin may install packages; everyone else gets <code>apj: permission denied (admin only)</code>.</p>
     </div>
   </div>
 
@@ -98,20 +108,20 @@
     <h2>Screens</h2>
     <div class="shots">
       <figure>
-        <img src="screenshot-focus-09.png" alt="NovaOS 0.9 desktop: terminal raised over the viewer">
-        <figcaption>0.9 &mdash; clicking a window raises it and hands it the keyboard</figcaption>
+        <img src="screenshot-10-desktop.png" alt="NovaOS 1.0 desktop with file manager, terminal and calculator icons">
+        <figcaption>1.0 &mdash; three desktop windows now: file manager, terminal, calculator, plus apj and usr in the terminal</figcaption>
       </figure>
       <figure>
-        <img src="screenshot-viewer-09.png" alt="file viewer window">
-        <figcaption>0.9 &mdash; third window: a file viewer with wrapped text</figcaption>
+        <img src="screenshot-10-calc-advanced.png" alt="calculator window in advanced mode showing 2^10 = 1024">
+        <figcaption>1.0 &mdash; the calculator, advanced pad on: sqrt, ^, %, abs &mdash; 2&circ;10 = 1024</figcaption>
       </figure>
       <figure>
-        <img src="screenshot-files-09.png" alt="file manager listing">
-        <figcaption>0.9 &mdash; the file manager lists the real JAFS tree</figcaption>
+        <img src="screenshot-10-apj.png" alt="apj list, install latest and install a pinned version">
+        <figcaption>1.0 &mdash; <code>apj list</code>, <code>apj install calc</code> (latest) and <code>apj install v1.0 calc</code></figcaption>
       </figure>
       <figure>
-        <img src="screenshot-boot-075.png" alt="boot screen">
-        <figcaption>0.7.5 &mdash; boot banner and the PCI/disk/filesystem report</figcaption>
+        <img src="screenshot-10-usr-add.png" alt="usr add bob with an empty password: yellow warning and YES/NO prompt">
+        <figcaption>1.0 &mdash; <code>usr add bob</code>: empty password triggers the yellow warning and a YES/NO question</figcaption>
       </figure>
     </div>
   </section>
@@ -124,15 +134,39 @@
     <p>In UTM: architecture i386, VGA 16&nbsp;MB, UEFI off, force PS/2 on, the image as the second-channel master.</p>
   </section>
 
+  <section id="play">
+    <h2>Try it in the browser</h2>
+    <p>Every release from 0.1 to 1.0 boots right here: the site ships the disk images gzipped (~140&nbsp;KB each)
+       and hands them to <a href="https://github.com/copy/v86">v86</a>, a 32-bit x86 emulator compiled to WebAssembly.
+       No install, no plugin, nothing is uploaded &mdash; the machine only exists in your tab.</p>
+    <p style="margin-top:14px">
+      <a class="btn primary" href="play.html?v=v1.0">&#9654; Run NovaOS 1.0</a>
+      <a class="btn" href="play.html?v=v0.1">Oldest: 0.1</a>
+      <a class="btn" href="play.html?v=v0.9">Previous: 0.9</a>
+    </p>
+    <p class="muted" style="color:var(--dim);font-size:14px;margin-top:10px">
+      Inside the emulator: click the screen, then type. 1.0 answers <code>ver</code>, <code>ls</code>,
+      <code>apj list</code>, <code>usr list</code>, <code>calc (1+2)*3^2</code>; <code>gui on</code> opens the desktop.
+      Needs a browser with <code>DecompressionStream</code> (Chrome 80+, Firefox 113+, Safari 16.4+).
+    </p>
+  </section>
+
   <section>
     <h2>Versions</h2>
     <table>
-      <tr><th>Tag</th><th>What changed</th></tr>
-      <tr><td><a href="https://github.com/17851787736/novaos/releases/tag/v0.9">v0.9</a></td><td>keyboard focus and click-to-raise, walkable directories, file viewer, Esc works</td></tr>
-      <tr><td><a href="https://github.com/17851787736/novaos/releases/tag/v0.8">v0.8</a></td><td>partial-screen presenter: a frame copies ~2&nbsp;KB instead of 1.9&nbsp;MB; <code>fps</code> and <code>mem</code></td></tr>
-      <tr><td><a href="https://github.com/17851787736/novaos/releases/tag/v0.7.5">v0.7.5</a></td><td>the whole disk is one JAFS partition; double indirect extents, files up to 8&nbsp;MiB</td></tr>
-      <tr><td><a href="https://github.com/17851787736/novaos/releases/tag/v0.7">v0.7</a></td><td>windowed desktop, <code>app/</code> and <code>system/</code> trees, boot emblem</td></tr>
-      <tr><td><a href="https://github.com/17851787736/novaos/releases/tag/v0.6">v0.6</a></td><td>double-buffered 800&times;600&times;32 framebuffer, clean return to text mode</td></tr>
+      <tr><th>Release</th><th>What changed</th><th>In the browser</th><th>Disk image</th></tr>
+      <tr><td><a href="https://github.com/17851787736/novaos/releases/tag/v1.0">v1.0</a></td><td><b>first stable release</b> &mdash; <code>apj</code> packages (<code>.jaj.zip</code>, <code>/system/app/</code>, <code>apj updsys</code>), admin/user/guest accounts with <code>usr</code>/<code>su</code>, calculator in the shell and on the desktop (phone pad + advanced mode)</td><td><a href="play.html?v=v1.0">&#9654; run</a></td><td><a href="https://github.com/17851787736/novaos/releases/download/v1.0/novaos.img">.img</a></td></tr>
+      <tr><td><a href="https://github.com/17851787736/novaos/releases/tag/v0.9">v0.9</a></td><td>keyboard focus and click-to-raise, walkable directories, file viewer, Esc works</td><td><a href="play.html?v=v0.9">&#9654; run</a></td><td><a href="https://github.com/17851787736/novaos/releases/download/v0.9/novaos.img">.img</a></td></tr>
+      <tr><td><a href="https://github.com/17851787736/novaos/releases/tag/v0.8">v0.8</a></td><td>partial-screen presenter: a frame copies ~2&nbsp;KB instead of 1.9&nbsp;MB; <code>fps</code> and <code>mem</code></td><td><a href="play.html?v=v0.8">&#9654; run</a></td><td><a href="https://github.com/17851787736/novaos/releases/download/v0.8/novaos.img">.img</a></td></tr>
+      <tr><td><a href="https://github.com/17851787736/novaos/releases/tag/v0.7.5">v0.7.5</a></td><td>the whole disk is one JAFS partition; double indirect extents, files up to 8&nbsp;MiB</td><td><a href="play.html?v=v0.7.5">&#9654; run</a></td><td><a href="https://github.com/17851787736/novaos/releases/download/v0.7.5/novaos.img">.img</a></td></tr>
+      <tr><td><a href="https://github.com/17851787736/novaos/releases/tag/v0.7.1">v0.7.1</a></td><td>Chinese only in <code>help zh</code> and the desktop; <code>lang</code> removed</td><td><a href="play.html?v=v0.7.1">&#9654; run</a></td><td><a href="https://github.com/17851787736/novaos/releases/download/v0.7.1/novaos.img">.img</a></td></tr>
+      <tr><td><a href="https://github.com/17851787736/novaos/releases/tag/v0.7">v0.7</a></td><td>windowed desktop, <code>app/</code> and <code>system/</code> trees, boot emblem</td><td><a href="play.html?v=v0.7">&#9654; run</a></td><td><a href="https://github.com/17851787736/novaos/releases/download/v0.7/novaos.img">.img</a></td></tr>
+      <tr><td><a href="https://github.com/17851787736/novaos/releases/tag/v0.6">v0.6</a></td><td>double-buffered 800&times;600&times;32 framebuffer, clean return to text mode</td><td><a href="play.html?v=v0.6">&#9654; run</a></td><td><a href="https://github.com/17851787736/novaos/releases/download/v0.6/novaos.img">.img</a></td></tr>
+      <tr><td><a href="https://github.com/17851787736/novaos/releases/tag/v0.5">v0.5</a></td><td>JAFS gets its own partition, independent of FAT12</td><td><a href="play.html?v=v0.5">&#9654; run</a></td><td><a href="https://github.com/17851787736/novaos/releases/download/v0.5/novaos.img">.img</a></td></tr>
+      <tr><td><a href="https://github.com/17851787736/novaos/releases/tag/v0.4">v0.4</a></td><td>paged <code>help</code>, writable JAFS, Chinese UI with a 16&times;16 bitmap font</td><td><a href="play.html?v=v0.4">&#9654; run</a></td><td><a href="https://github.com/17851787736/novaos/releases/download/v0.4/novaos.img">.img</a></td></tr>
+      <tr><td><a href="https://github.com/17851787736/novaos/releases/tag/v0.3">v0.3</a></td><td>linear framebuffer, floppy, CD and SB16 sound</td><td><a href="play.html?v=v0.3">&#9654; run</a></td><td><a href="https://github.com/17851787736/novaos/releases/download/v0.3/novaos.img">.img</a></td></tr>
+      <tr><td><a href="https://github.com/17851787736/novaos/releases/tag/v0.2">v0.2</a></td><td>FAT12, PS/2 mouse, <code>.jaj</code> program loading</td><td><a href="play.html?v=v0.2">&#9654; run</a></td><td><a href="https://github.com/17851787736/novaos/releases/download/v0.2/novaos.img">.img</a></td></tr>
+      <tr><td><a href="https://github.com/17851787736/novaos/releases/tag/v0.1">v0.1</a></td><td>boot sector, kernel, shell &mdash; the first thing that ran</td><td><a href="play.html?v=v0.1">&#9654; run</a></td><td><a href="https://github.com/17851787736/novaos/releases/download/v0.1/novaos.img">.img</a></td></tr>
     </table>
   </section>
 
