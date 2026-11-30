@@ -1168,7 +1168,13 @@ static uint16_t g_text_snapshot[80 * 25];
 bool enter_gfx(bool quiet) {
     const VbeInfo& info = vbe_info();
     if (!info.available || info.mode == 0) {
-        con << "gfx: no VBE mode 640x480x32 with a linear framebuffer\n";
+        con << "gfx: no linear-framebuffer VBE mode found\n";
+        con.set_color(Console::Yellow);
+        con << "      neither the Bochs/QEMU 'dispi' ports nor the card's VBE BIOS (int 10h\n"
+               "      4F02h) offered 800x600x32 or 640x480x32 with a linear framebuffer.\n"
+               "      UTM: Display > Graphics = 'VGA (std)' (16 MB) or 'VirtIO GPU';\n"
+               "      QEMU: -vga std (not -vga none, not ramfb).\n";
+        con.set_color(Console::LightGray);
         return false;
     }
     {

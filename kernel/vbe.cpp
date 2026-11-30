@@ -47,6 +47,7 @@ constexpr uint16_t kModeDispi640x480x32 = 0x0F01;
 constexpr uint16_t kModeDispi800x600x32 = 0x0F02;
 
 VbeInfo g_info = {};
+bool g_preswitched = false;   /* generic dispi probe already set the mode */
 uint32_t g_lfb = 0;          /* PCI BAR0 of the VGA device */
 uint32_t g_mem_kb = 0;
 
@@ -109,8 +110,26 @@ bool vbe_init() {
     if (!find_vga(&g_lfb, &g_mem_kb)) return false;
 
     uint16_t id = dispi_read(kIdxId);
-    /* Bochs reports 0xB0C0..0xB0C5, QEMU 0xB0C0+, some clones use other ids */
-    if ((id & 0xFFF0) != 0xB0C0 && id != 0x1234 && id != 0x1111) return false;
+    /* Bochs reports 0xB0C0..0xB0C5, QEMU 0xB0C0+, some clones use other ids.
+     * If the id is odd, don't give up straight away: write the 800x600x32
+     * mode through the same two ports and see whether the enable byte
+     * (0x41 = on + linear framebuffer) actually sticks.  A card without the
+     * interface ignores the writes / reads back 0, which is harmless. */
+    bool id_ok = ((id & 0xFFF0) == 0xB0C0 || id == 0x1234 || id == 0x1111);
+    if (!id_ok) {
+        dispi_write(kIdxEnable, kEnableDisabled);
+        dispi_write(kIdxXres, 800);
+        dispi_write(kIdxYres, 600);
+        dispi_write(kIdxBpp, 32);
+        dispi_write(kIdxVirtWidth, 800);
+        dispi_write(kIdxVirtHeight, 600);
+        dispi_write(kIdxEnable, kEnableLfb);
+        if (dispi_read(kIdxEnable) != kEnableLfb) {
+            dispi_write(kIdxEnable, kEnableDisabled);
+            return false;
+        }
+        g_preswitched = true;          /* already in 800x600x32 */
+    }
 
     g_info.available = true;
     g_info.version = 0x0300;                 /* report as VBE 3.0 */
