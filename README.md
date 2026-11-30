@@ -5,6 +5,10 @@
 不需要 GRUB、不需要 nasm、不需要 libc，一条命令编译出可直接引导的 `novaos.img`，
 在 iOS/iPadOS 的 **UTM（QEMU）** 里启动。
 
+官网 <https://17851787736.github.io/novaos/>，**0.1 到 1.0 每个版本都能在浏览器里直接跑**
+（页面把镜像 gzip 后交给 v86 的 WebAssembly 模拟器，不装东西、不上传）：
+<https://17851787736.github.io/novaos/play.html?v=v1.0>
+
 当前版本 **1.0**：**第一个正式版 —— 有了包管理器和账号系统**，桌面上多了第三个窗口：计算器。
 `apj` 从 `/repo` 装 `.jaj.zip` 包（解压出的 `.jaj` 自动登记到 `/system/app/sh` 或 `/system/app/graphical`），
 `apj updsys v<ver>` 用 `/upd` 里的整包覆盖 `/system`；`usr add` / `su` / `whoami` 管三级账号
