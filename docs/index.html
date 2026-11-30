@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NovaOS — a small x86 kernel with a C++ shell</title>
+<meta name="description" content="NovaOS is a hobby 32-bit x86 operating system: hand-written MBR, freestanding C++ kernel, C++ shell, its own JAFS filesystem and a graphical desktop.">
+<style>
+  :root {
+    --bg: #081420;
+    --panel: #0e1e2c;
+    --panel2: #122636;
+    --line: #1d4a63;
+    --fg: #e8f4ff;
+    --dim: #8fa9bf;
+    --accent: #39e1c2;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: radial-gradient(1200px 600px at 70% -10%, #102a42 0%, #081420 60%) fixed;
+    color: var(--fg);
+    font: 16px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  .wrap { max-width: 1040px; margin: 0 auto; padding: 56px 24px 80px; }
+  header { display: flex; align-items: center; gap: 20px; flex-wrap: wrap; }
+  .badge {
+    width: 64px; height: 64px; border-radius: 12px; flex: none;
+    background: var(--panel2); border: 1px solid var(--line);
+    display: grid; place-items: center; color: var(--accent); font-size: 30px;
+  }
+  h1 { margin: 0; font-size: 34px; letter-spacing: .5px; }
+  .sub { color: var(--dim); margin: 6px 0 0; }
+  .links { margin-left: auto; display: flex; gap: 10px; flex-wrap: wrap; }
+  .btn {
+    display: inline-block; padding: 9px 16px; border-radius: 8px; text-decoration: none;
+    color: var(--fg); background: #17364c; border: 1px solid var(--line);
+  }
+  .btn.primary { background: #103b39; border-color: var(--accent); color: var(--accent); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 18px; margin-top: 40px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; }
+  .card h2 { margin: 0 0 8px; font-size: 17px; color: var(--accent); font-weight: 600; }
+  .card p, .card li { color: var(--dim); font-size: 14px; }
+  .card ul { margin: 0; padding-left: 18px; }
+  section { margin-top: 48px; }
+  section h2 { font-size: 20px; margin: 0 0 14px; }
+  .shots { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+  figure { margin: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+  figure img { display: block; width: 100%; height: auto; }
+  figcaption { color: var(--dim); font-size: 13px; padding: 10px 14px; border-top: 1px solid var(--line); }
+  pre {
+    background: #0a1622; border: 1px solid var(--line); border-radius: 10px;
+    padding: 14px 16px; overflow-x: auto; color: #cfe9f7; font-size: 14px;
+  }
+  code { color: var(--accent); }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid #16303f; }
+  th { color: var(--dim); font-weight: 600; }
+  td a { color: var(--accent); }
+  footer { margin-top: 56px; color: #557892; font-size: 13px; border-top: 1px solid #16303f; padding-top: 18px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header>
+    <div class="badge">N</div>
+    <div>
+      <h1>NovaOS</h1>
+      <p class="sub">a small 32-bit x86 kernel with a C++ shell &mdash; written from the boot sector up</p>
+    </div>
+    <div class="links">
+      <a class="btn primary" href="https://github.com/17851787736/novaos/releases">Releases</a>
+      <a class="btn" href="https://github.com/17851787736/novaos">Source</a>
+    </div>
+  </header>
+
+  <div class="grid">
+    <div class="card">
+      <h2>Boot sector</h2>
+      <p>Its own MBR: one active 0x4A partition, flat 32-bit kernel loaded at 0x10000 by a hand-assembled loader. No GRUB, no multiboot.</p>
+    </div>
+    <div class="card">
+      <h2>Kernel</h2>
+      <p>Freestanding C++ (no libc): GDT/IDT, PIC, PIT, PS/2 keyboard and mouse, ATA PIO, VBE linear framebuffer, SB16.</p>
+    </div>
+    <div class="card">
+      <h2>JAFS</h2>
+      <p>Its own archive filesystem: 512-byte blocks, 128-byte inodes, block bitmap, single and double indirect extents, CRC-32 per file.</p>
+    </div>
+    <div class="card">
+      <h2>Desktop</h2>
+      <p>800&times;600&times;32 windowed desktop: file manager that walks directories, a file viewer, a terminal, keyboard focus and a partial-screen presenter.</p>
+    </div>
+  </div>
+
+  <section>
+    <h2>Screens</h2>
+    <div class="shots">
+      <figure>
+        <img src="screenshot-desktop-09.png" alt="NovaOS 0.9 desktop">
+        <figcaption>0.9 &mdash; desktop with the file manager and the file viewer</figcaption>
+      </figure>
+      <figure>
+        <img src="screenshot-viewer-09.png" alt="file viewer window">
+        <figcaption>0.9 &mdash; third window: a file viewer with wrapped text</figcaption>
+      </figure>
+      <figure>
+        <img src="screenshot-files-09.png" alt="file manager listing">
+        <figcaption>0.9 &mdash; the file manager lists the real JAFS tree</figcaption>
+      </figure>
+      <figure>
+        <img src="screenshot-boot-075.png" alt="boot screen">
+        <figcaption>0.7.5 &mdash; boot banner and the PCI/disk/filesystem report</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section>
+    <h2>Run it</h2>
+    <p>Any i386 machine or emulator works. The image is a plain 8&nbsp;MiB raw disk with one JAFS partition, so attach it as the primary disk on the secondary IDE channel.</p>
+<pre>qemu-system-i386 -m 64 -vga std -net none \
+  -drive file=novaos.img,format=raw,if=ide,index=2</pre>
+    <p>In UTM: architecture i386, VGA 16&nbsp;MB, UEFI off, force PS/2 on, the image as the second-channel master.</p>
+  </section>
+
+  <section>
+    <h2>Versions</h2>
+    <table>
+      <tr><th>Tag</th><th>What changed</th></tr>
+      <tr><td><a href="https://github.com/17851787736/novaos/releases/tag/v0.9">v0.9</a></td><td>keyboard focus and click-to-raise, walkable directories, file viewer, Esc works</td></tr>
+      <tr><td><a href="https://github.com/17851787736/novaos/releases/tag/v0.8">v0.8</a></td><td>partial-screen presenter: a frame copies ~2&nbsp;KB instead of 1.9&nbsp;MB; <code>fps</code> and <code>mem</code></td></tr>
+      <tr><td><a href="https://github.com/17851787736/novaos/releases/tag/v0.7.5">v0.7.5</a></td><td>the whole disk is one JAFS partition; double indirect extents, files up to 8&nbsp;MiB</td></tr>
+      <tr><td><a href="https://github.com/17851787736/novaos/releases/tag/v0.7">v0.7</a></td><td>windowed desktop, <code>app/</code> and <code>system/</code> trees, boot emblem</td></tr>
+      <tr><td><a href="https://github.com/17851787736/novaos/releases/tag/v0.6">v0.6</a></td><td>double-buffered 800&times;600&times;32 framebuffer, clean return to text mode</td></tr>
+    </table>
+  </section>
+
+  <section>
+    <h2>Status</h2>
+    <div class="card">
+      <ul>
+        <li>every version is built and checked by booting it in QEMU, not by trusting the build log</li>
+        <li>raw <code>.img</code> plus <code>.qcow2</code>, <code>.flp</code> and <code>.iso</code> per release, source zip attached</li>
+        <li>hobby project, no telemetry, no accounts, nothing to sign up for</li>
+      </ul>
+    </div>
+  </section>
+
+  <footer>
+    NovaOS &mdash; built by <a href="https://github.com/17851787736" style="color:#39e1c2">17851787736</a>.
+    Free subdomain courtesy of <a href="https://is-a.dev" style="color:#39e1c2">is-a.dev</a>.
+  </footer>
+
+</div>
+</body>
+</html>
