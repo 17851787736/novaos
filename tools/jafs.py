@@ -77,8 +77,17 @@ class Node:
         return zlib.crc32(self.data) & 0xFFFFFFFF
 
 
-def _tree(files):
+def _tree(files, dirs=()):
     root = Node("/", 2)
+    for path in dirs:
+        parts = [p for p in path.split("/") if p]
+        cur = root
+        for p in parts:
+            if p not in cur.children:
+                cur.children[p] = Node(p, 2)
+            cur = cur.children[p]
+            if cur.kind != 2:
+                raise JafsError(f"{path}: '{p}' is a file, not a directory")
     for path, data in files:
         parts = [p for p in path.split("/") if p]
         if not parts:
@@ -98,9 +107,9 @@ def _tree(files):
     return root
 
 
-def build(files, total_blocks, mtime=None, label="NOVAOS"):
+def build(files, total_blocks, mtime=None, label="NOVAOS", dirs=()):
     mtime = int(mtime if mtime is not None else time.time())
-    root = _tree(files)
+    root = _tree(files, dirs)
     root.inode = ROOT_INODE
 
     # inode numbers, breadth first
@@ -211,13 +220,17 @@ def build(files, total_blocks, mtime=None, label="NOVAOS"):
 
 def build_tree(directory, total_blocks, label="NOVAOS"):
     files = []
-    for root, _, names in os.walk(directory):
+    dirs = []
+    for root, dnames, names in os.walk(directory):
+        for d in sorted(dnames):
+            rel = os.path.relpath(os.path.join(root, d), directory).replace(os.sep, "/")
+            dirs.append(rel)
         for n in sorted(names):
             full = os.path.join(root, n)
             rel = os.path.relpath(full, directory).replace(os.sep, "/")
             with open(full, "rb") as f:
                 files.append((rel, f.read()))
-    return build(files, total_blocks, label=label)
+    return build(files, total_blocks, label=label, dirs=dirs)
 
 
 if __name__ == "__main__":

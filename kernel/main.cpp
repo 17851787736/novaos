@@ -28,6 +28,7 @@
 #include "say.hpp"
 #include "users.hpp"
 #include "pkg.hpp"
+#include "net.hpp"
 #include "calc.hpp"
 #include "shell10.hpp"
 #include "io.hpp"
@@ -165,7 +166,8 @@ const Command kCommands[] = {
     {"sound", "sound", "Sound Blaster 16 state", "Sound Blaster 16 状态", cmd_sound},
     {"wav", "wav <file>", "play a PCM WAV from the disk", "播放磁盘上的 PCM WAV", cmd_wav},
     {"mp3", "mp3 <file>", "decode + play an MP3 (minimp3)", "用 minimp3 解码播放 MP3", cmd_mp3},
-    {"apj", "apj list|install|update|updsys", "1.0 package manager (admin only)", "1.0 包管理器：安装/更新/系统升级（仅管理员）", cmd10_apj},
+    {"apj", "apj list|install|update|updsys|clean", "1.0 package manager (admin only)", "1.0 包管理器：安装/更新/系统升级（仅管理员）", cmd10_apj},
+    {"net", "net | net get <url>", "network card state and a plain-HTTP fetch", "网卡状态与 HTTP 下载（apj 联网用）", cmd10_net},
     {"usr", "usr add <name>|usr list", "accounts: add a user, list them", "用户管理：新建用户 / 列出用户", cmd10_usr},
     {"su", "su <name>", "switch account", "切换账户", cmd10_su},
     {"whoami", "whoami", "current account and level", "当前账户与权限等级", cmd10_whoami},
@@ -492,7 +494,7 @@ void cmd_ver(int, char**) {
            "             copied, clock repaints 8 cells, 'fps' + 'mem' show the numbers\n";
     con << "  v0.9     : keyboard focus + raise on click, file manager walks into\n"
            "             directories, third window views file contents, scrollbars\n";
-    con << "  v1.0     : apj package manager (zip packages -> /system/app), accounts\n"
+    con << "  v1.0     : apj + virtio-net mirror, app tree (/app), accounts\n"
            "             (usr/su/whoami), calculator (shell + desktop window)\n";
 }
 
@@ -1709,9 +1711,11 @@ bool run_program(const char* name, int argc, char** argv, int depth) {
             return true;
         }
         uint32_t size = 0;
-        if (!fs.read_file(name, g_script_buf, kScriptBytes - 1, &size)) {
+        bool ok = jafs.mounted() && jafs.read_file(name, (uint8_t*)g_script_buf, kScriptBytes - 1, &size);
+        if (!ok) ok = fs.read_file(name, g_script_buf, kScriptBytes - 1, &size);
+        if (!ok) {
             con.set_color(Console::LightRed);
-            con << "sh: " << fs.error() << "\n";
+            con << "sh: " << (jafs.mounted() ? "not found in JAFS" : fs.error()) << "\n";
             con.set_color(Console::LightGray);
             return true;
         }
@@ -1865,6 +1869,11 @@ void ensure_system_layout() {
         if (jafs.list_dir("/system", e, 16, &c)) con << " (" << c << " entries in system/)";
     }
     con << "\n";
+    JafsStat cache_st;
+    bool cache = jafs.stat("/APJDO", &cache_st);
+    if (!cache) jafs.mkdir("/APJDO");
+    con << " fs: /APJDO " << (cache ? "ok" : "created")
+        << " (apj download cache), /app has no packages yet\n";
     if (!app) con << "     hint: this disk was made before 0.7 - run 'jmkdir app' + 'jmkdir system'\n";
 }
 
@@ -1940,6 +1949,13 @@ extern "C" void kmain() {
         int installed = pkg.installed_count();
         con << " acct: " << users.count() << " account(s), " << installed << " app(s) installed"
             << (installed ? "" : " - try 'apj install calc'") << "\n";
+        if (net.probe()) {
+            con << " net: " << net.status() << " (mac " << net.mac() << ")\n";
+        } else {
+            con.set_color(Console::DarkGray);
+            con << " net: " << net.status() << " - apj falls back to /repo\n";
+            con.set_color(Console::LightGray);
+        }
     }
     con << "\n";
 

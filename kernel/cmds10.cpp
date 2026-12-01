@@ -8,6 +8,7 @@
 #include "io.hpp"
 #include "users.hpp"
 #include "pkg.hpp"
+#include "net.hpp"
 #include "calc.hpp"
 #include "jafs.hpp"
 #include "kstd.hpp"
@@ -158,15 +159,56 @@ void cmd10_apj(int argc, char** argv) {
     if (!users.is_admin()) { say("apj: permission denied (admin only)"); return; }
     if (argc < 2) {
         say("usage: apj list | apj install [v<ver>] <app> | apj update | apj updsys v<ver>");
+        say("       apj clean     empty /APJDO (the download cache)");
         return;
     }
 
-    if (kstd::strcmp(argv[1], "update") == 0) {
-        if (!pkg.scan("/repo")) { say(pkg.last_error()); return; }
+    if (kstd::strcmp(argv[1], "version") == 0) {
+        say("apj 1.0 - NovaOS 1.0 package manager");
+        say("     repo mirror: /repo (bundled) + /APJDO (downloads)");
+        return;
+    }
+
+    if (kstd::strcmp(argv[1], "clean") == 0) {
+        char msg[80] = {};
+        int n = pkg.clean(msg, sizeof(msg));
         char line[96];
-        kstd::copy(line, "apj: package index refreshed from ", sizeof(line));
-        kstd::append_str(line, pkg.repo(), sizeof(line));
+        kstd::copy(line, "apj: removed ", sizeof(line));
+        char num[12];
+        int k = 0;
+        if (n == 0) num[k++] = '0';
+        else {
+            char tmp[12];
+            int t = 0;
+            while (n > 0 && t < 11) { tmp[t++] = (char)('0' + n % 10); n /= 10; }
+            while (t > 0) num[k++] = tmp[--t];
+        }
+        num[k] = 0;
+        kstd::append_str(line, num, sizeof(line));
+        kstd::append_str(line, " file(s) from /APJDO", sizeof(line));
         say(line);
+        if (msg[0]) say(msg);
+        return;
+    }
+
+    if (kstd::strcmp(argv[1], "update") == 0 || kstd::strcmp(argv[1], "refresh") == 0) {
+        char msg[80] = {};
+        if (pkg.refresh(msg, sizeof(msg))) {
+            char line[96];
+            kstd::copy(line, "apj: index downloaded from ", sizeof(line));
+            kstd::append_str(line, pkg.base_url(), sizeof(line));
+            kstd::append_str(line, " -> /repo/index.txt, /APJDO/app.txt", sizeof(line));
+            say(line);
+            say_num("     packages on offer: ", pkg.count());
+            return;
+        }
+        /* no network: the bundled mirror is still usable */
+        char line[96];
+        kstd::copy(line, "apj: network index unavailable (", sizeof(line));
+        kstd::append_str(line, msg, sizeof(line));
+        kstd::append_str(line, ") - using /repo", sizeof(line));
+        say(line);
+        if (!pkg.scan("/repo")) { say(pkg.last_error()); return; }
         say_num("     packages on offer: ", pkg.count());
         return;
     }
@@ -206,7 +248,7 @@ void cmd10_apj(int argc, char** argv) {
         if (!pkg.install(app, ver, msg, sizeof(msg))) { say(msg); return; }
         kstd::copy(line, "apj: ", sizeof(line));
         kstd::append_str(line, app, sizeof(line));
-        kstd::append_str(line, " installed -> /system/app/", sizeof(line));
+        kstd::append_str(line, " installed -> /app/", sizeof(line));
         for (int i = 0; i < pkg.count(); ++i) {
             const Pkg::Entry* e = pkg.at(i);
             if (e->installed && kstd::strcmp(e->name, app) == 0) {
@@ -237,7 +279,63 @@ void cmd10_apj(int argc, char** argv) {
         return;
     }
 
-    say("apj: unknown subcommand (list / install / update / updsys)");
+    say("apj: unknown subcommand (list / install / update / updsys / clean / version)");
+}
+
+void cmd10_net(int argc, char** argv) {
+    if (argc >= 2 && kstd::strcmp(argv[1], "get") == 0 && argc >= 3) {
+        static uint8_t buf[4096];
+        char err[40] = {};
+        int n = net.http_get(argv[2], buf, sizeof(buf) - 1, err, sizeof(err));
+        if (n < 0) { say(err); return; }
+        char line[96];
+        kstd::copy(line, "net: ", sizeof(line));
+        kstd::append_str(line, argv[2], sizeof(line));
+        kstd::append_str(line, " <- ", sizeof(line));
+        int v = n, k = 0;
+        char num[12], tmp[12];
+        while (v > 0 && k < 11) { tmp[k++] = (char)('0' + v % 10); v /= 10; }
+        if (k == 0) tmp[k++] = '0';
+        int j = 0;
+        while (k > 0) num[j++] = tmp[--k];
+        num[j++] = ' ';
+        num[j++] = 'B';
+        num[j] = 0;
+        kstd::append_str(line, num, sizeof(line));
+        say(line);
+        /* first few lines, each clipped to the console width */
+        int start = 0;
+        int shown = 0;
+        for (int i = 0; i <= n && shown < 6; ++i) {
+            if (i == n || (char)buf[i] == '\n') {
+                char out[80];
+                int c = i - start;
+                if (c > 76) c = 76;
+                if (c > 0) kstd::copy_bytes(out, buf + start, (size_t)c);
+                out[c] = 0;
+                say(out);
+                ++shown;
+                start = i + 1;
+            }
+        }
+        return;
+    }
+    if (argc >= 2 && kstd::strcmp(argv[1], "diag") == 0) {
+        char out[128];
+        net.diagnose(out, sizeof(out));
+        say(out);
+        return;
+    }
+    if (!net.ready() && !net.probe()) { say(net.status()); return; }
+    char line[96];
+    kstd::copy(line, "net: ", sizeof(line));
+    kstd::append_str(line, net.status(), sizeof(line));
+    say(line);
+    kstd::copy(line, "     mac ", sizeof(line));
+    kstd::append_str(line, net.mac(), sizeof(line));
+    kstd::append_str(line, "   ip 10.0.2.15/24   mirror 10.0.2.2", sizeof(line));
+    say(line);
+    say("     usage: net get http://10.0.2.2:8000/app/app.txt");
 }
 
 }  // namespace nova

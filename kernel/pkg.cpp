@@ -9,6 +9,7 @@
 #include "jafs.hpp"
 #include "kstd.hpp"
 #include "say.hpp"
+#include "net.hpp"
 
 namespace nova {
 
@@ -60,6 +61,151 @@ long find_eocd(const uint8_t* buf, uint32_t size) {
 }  // namespace
 
 Pkg pkg;
+
+/* /system/apj.cfg is optional: one `url=` line points apj at a mirror.
+ * The default is QEMU/UTM user-mode networking, where the host is 10.0.2.2. */
+void Pkg::load_config() {
+    uint32_t size = 0;
+    if (!jafs.mounted()) return;
+    if (!jafs.read_file("/system/apj.cfg", g_zip, kBufMax - 1, &size)) return;
+    g_zip[size] = 0;
+    char* line = (char*)g_zip;
+    while (*line) {
+        char* end = line;
+        while (*end && *end != '\n') ++end;
+        bool more = (*end == '\n');
+        if (more) *end = 0;
+        char* p = line;
+        while (*p == ' ' || *p == '\t') ++p;
+        if (p[0] == 'u' && p[1] == 'r' && p[2] == 'l' && p[3] == '=') {
+            kstd::copy(base_, p + 4, sizeof(base_));
+            int n = (int)kstd::strlen(base_);
+            while (n > 0 && (base_[n - 1] == ' ' || base_[n - 1] == '/' || base_[n - 1] == '\r'))
+                base_[--n] = 0;
+        }
+        if (!more) break;
+        line = end + 1;
+    }
+}
+
+/* Install-time fetch: /APJDO first (never cleaned behind the user's back),
+ * then the mirror.  On success `out` holds the JAFS path of the archive. */
+bool Pkg::download_file(const char* name, char* out, int outlen, char* msg, int errlen) {
+    char cache[80];
+    kstd::copy(cache, "/APJDO/", sizeof(cache));
+    kstd::append_str(cache, name, sizeof(cache));
+    if (jafs.find(cache) >= 0) {
+        char line[96];
+        kstd::copy(line, "apj: using cached ", sizeof(line));
+        kstd::append_str(line, cache, sizeof(line));
+        say(line);
+        kstd::copy(out, cache, (size_t)outlen);
+        return true;
+    }
+
+    load_config();
+    char url[128];
+    kstd::copy(url, base_, sizeof(url));
+    kstd::append_str(url, "/app/", sizeof(url));
+    kstd::append_str(url, name, sizeof(url));
+
+    char err[40] = {};
+    int got = net.http_get(url, g_zip, kBufMax, err, sizeof(err));
+    if (got < 0) {
+        kstd::copy(msg, "download failed: ", errlen);
+        kstd::append_str(msg, err, errlen);
+        return false;
+    }
+    if (!jafs.write_file(cache, g_zip, (uint32_t)got)) {
+        kstd::copy(msg, "cannot write ", errlen);
+        kstd::append_str(msg, cache, errlen);
+        return false;
+    }
+    char line[96];
+    kstd::copy(line, "apj: downloaded ", sizeof(line));
+    kstd::append_str(line, name, sizeof(line));
+    kstd::append_str(line, " -> /APJDO (", sizeof(line));
+    char num[12];
+    long v = (long)got;
+    int k = 0;
+    if (v == 0) num[k++] = '0';
+    else {
+        char tmp[12];
+        int t = 0;
+        while (v > 0 && t < 11) { tmp[t++] = (char)('0' + v % 10); v /= 10; }
+        while (t > 0) num[k++] = tmp[--t];
+    }
+    num[k] = 0;
+    kstd::append_str(line, num, sizeof(line));
+    kstd::append_str(line, " B)", sizeof(line));
+    say(line);
+    kstd::copy(out, cache, (size_t)outlen);
+    return true;
+}
+
+/* `apj update`: pull app/app.txt (and jsu/jsu.txt, best effort) from the
+ * mirror, keep copies in /APJDO, and rewrite /repo/index.txt so `apj list`,
+ * `apj install` and `apj refresh-after-boot` all see the same table. */
+bool Pkg::refresh(char* msg, int errlen) {
+    load_config();
+    if (!net.probe()) {
+        kstd::copy(msg, net.status(), errlen);
+        return false;
+    }
+    char url[128];
+    kstd::copy(url, base_, sizeof(url));
+    kstd::append_str(url, "/app/app.txt", sizeof(url));
+
+    char err[40] = {};
+    int got = net.http_get(url, g_zip, kBufMax - 1, err, sizeof(err));
+    if (got <= 0) {
+        kstd::copy(msg, "index download failed: ", errlen);
+        kstd::append_str(msg, err, errlen);
+        return false;
+    }
+    g_zip[got] = 0;
+
+    bool wrote = jafs.write_file("/repo/index.txt", g_zip, (uint32_t)got);
+    (void)jafs.write_file("/APJDO/app.txt", g_zip, (uint32_t)got);
+
+    char jurl[128];
+    kstd::copy(jurl, base_, sizeof(jurl));
+    kstd::append_str(jurl, "/jsu/jsu.txt", sizeof(jurl));
+    int js = net.http_get(jurl, g_zip, kBufMax - 1, err, sizeof(err));
+    if (js > 0) {
+        g_zip[js] = 0;
+        (void)jafs.write_file("/APJDO/jsu.txt", g_zip, (uint32_t)js);
+    }
+
+    if (!wrote) {
+        kstd::copy(msg, "cannot write /repo/index.txt", errlen);
+        return false;
+    }
+    remote_ = true;
+    scan("/repo");
+    return n_ > 0;
+}
+
+/* `apj clean`: wipe /APJDO.  Nothing else ever touches this directory. */
+int Pkg::clean(char* msg, int errlen) {
+    JafsStat st[32];
+    int n = 0, removed = 0;
+    if (!jafs.list_dir("/APJDO", st, 32, &n) || n == 0) {
+        kstd::copy(msg, "/APJDO is already empty", errlen);
+        cache_n_ = 0;
+        return 0;
+    }
+    for (int i = 0; i < n; ++i) {
+        if (st[i].type != 1) continue;
+        char path[96];
+        kstd::copy(path, "/APJDO/", sizeof(path));
+        kstd::append_str(path, st[i].name, sizeof(path));
+        if (jafs.remove(path)) ++removed;
+    }
+    cache_n_ = 0;
+    kstd::copy(msg, "", errlen);
+    return removed;
+}
 
 bool Pkg::scan(const char* repo) {
     n_ = 0;
@@ -317,15 +463,27 @@ bool Pkg::install(const char* name, const char* version, char* msg, int errlen) 
     }
 
     const Entry& e = e_[pick];
+    /* Payload lands in the live app tree (/app/<kind> - empty on a fresh
+     * install) and the install is registered in /system/app/installed.txt. */
     char target[40];
-    kstd::copy(target, "/system/app/", sizeof(target));
+    kstd::copy(target, "/app/", sizeof(target));
     kstd::append_str(target, e.kind, sizeof(target));
-    if (jafs.find(target) < 0) jafs.mkdir(target);
+    if (jafs.find("/app") < 0) jafs.mkdir("/app");
+    if (jafs.find(target) < 0 && !jafs.mkdir(target)) {
+        kstd::copy(msg, "cannot create ", errlen);
+        kstd::append_str(msg, target, errlen);
+        return false;
+    }
 
     char zpath[80];
     kstd::copy(zpath, repo_, sizeof(zpath));
     if (zpath[kstd::strlen(zpath) - 1] != '/') kstd::append_str(zpath, "/", sizeof(zpath));
     kstd::append_str(zpath, e.file, sizeof(zpath));
+
+    /* not in the bundled mirror? pull it over the network into /APJDO */
+    if (jafs.find(zpath) < 0) {
+        if (!download_file(e.file, zpath, sizeof(zpath), msg, errlen)) return false;
+    }
 
     int files = 0;
     if (!extract(zpath, target, e.version, msg, errlen, &files)) return false;
@@ -347,29 +505,51 @@ bool Pkg::updsys(const char* version, char* msg, int errlen) {
     kstd::append_str(want, v, sizeof(want));
     kstd::append_str(want, ".UPD.ZIP", sizeof(want));
 
-    JafsStat st[24];
-    int n = 0;
-    if (!jafs.list_dir("/upd", st, 24, &n) || n == 0) {
-        kstd::copy(msg, "no update found for v", errlen);
-        kstd::append_str(msg, v, errlen);
-        return false;
+    /* 1. /APJDO cache  2. the bundled /upd folder  3. the jsu/ mirror */
+    char path[96];
+    kstd::copy(path, "/APJDO/", sizeof(path));
+    kstd::append_str(path, want, sizeof(path));
+    if (jafs.find(path) < 0) {
+        JafsStat st[24];
+        int n = 0;
+        const char* found = nullptr;
+        if (jafs.list_dir("/upd", st, 24, &n) && n > 0) {
+            for (int i = 0; i < n; ++i) {
+                char up[64];
+                kstd::copy(up, st[i].name, sizeof(up));
+                upper(up);
+                if (kstd::strcmp(up, want) == 0) { found = st[i].name; break; }
+            }
+        }
+        if (found) {
+            kstd::copy(path, "/upd/", sizeof(path));
+            kstd::append_str(path, found, sizeof(path));
+        } else {
+            /* not on disk: fetch <base>/jsu/<file> */
+            load_config();
+            if (!net.probe()) { kstd::copy(msg, net.status(), errlen); return false; }
+            char url[128];
+            kstd::copy(url, base_, sizeof(url));
+            kstd::append_str(url, "/jsu/", sizeof(url));
+            kstd::append_str(url, want, sizeof(url));
+            char err[40] = {};
+            int got = net.http_get(url, g_zip, kBufMax, err, sizeof(err));
+            if (got <= 0) {
+                kstd::copy(msg, "download failed: ", errlen);
+                kstd::append_str(msg, err, errlen);
+                return false;
+            }
+            if (!jafs.write_file(path, g_zip, (uint32_t)got)) {
+                kstd::copy(msg, "cannot write /APJDO", errlen);
+                return false;
+            }
+            char line[96];
+            kstd::copy(line, "apj: downloaded ", sizeof(line));
+            kstd::append_str(line, want, sizeof(line));
+            kstd::append_str(line, " -> /APJDO", sizeof(line));
+            say(line);
+        }
     }
-    const char* found = nullptr;
-    for (int i = 0; i < n; ++i) {
-        char up[64];
-        kstd::copy(up, st[i].name, sizeof(up));
-        upper(up);
-        if (kstd::strcmp(up, want) == 0) { found = st[i].name; break; }
-    }
-    if (!found) {
-        kstd::copy(msg, "no update found for v", errlen);
-        kstd::append_str(msg, v, errlen);
-        return false;
-    }
-
-    char path[64];
-    kstd::copy(path, "/upd/", sizeof(path));
-    kstd::append_str(path, found, sizeof(path));
 
     /* the overlay writes straight over /system */
     int files = 0;

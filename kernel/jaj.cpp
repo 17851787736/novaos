@@ -1,6 +1,7 @@
 #include "jaj.hpp"
 #include "console.hpp"
 #include "fat12.hpp"
+#include "jafs.hpp"
 #include "hw.hpp"
 #include "idt.hpp"
 #include "keyboard.hpp"
@@ -32,8 +33,13 @@ void api_sleep_ms(uint32_t ms) {
 /* Reads a whole file into `dst`. Returns false on I/O error. */
 bool load_file(const char* file, void* dst, uint32_t max, uint32_t* size, char* err, unsigned errlen) {
     uint32_t bytes = 0;
+    /* 1.0 apps live in JAFS (/app/sh/...); the FAT12 path stays for old disks */
+    if (jafs.mounted() && jafs.read_file(file, (uint8_t*)dst, max, &bytes)) {
+        *size = bytes;
+        return true;
+    }
     if (!fs.read_file(file, dst, max, &bytes)) {
-        kstd::copy(err, fs.error(), errlen);
+        kstd::copy(err, jafs.mounted() ? "not found in JAFS" : fs.error(), errlen);
         return false;
     }
     *size = bytes;

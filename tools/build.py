@@ -335,29 +335,22 @@ def build_apps_and_packages(tree):
         return
     jaj = b"JAJ1" + struct.pack("<I", rva) + code
 
-    app_sh = os.path.join(tree, "app", "sh")
-    app_gui = os.path.join(tree, "app", "graphical")
+    # 1.0: /app ships EMPTY - nothing lives there until `apj install` puts
+    # something there.  /system/app keeps the install registry, /APJDO keeps
+    # every archive apj downloaded (never cleaned automatically).
+    app_dir = os.path.join(tree, "app")
+    app_sh = os.path.join(app_dir, "sh")
+    app_gui = os.path.join(app_dir, "graphical")
     sys_app_sh = os.path.join(tree, "system", "app", "sh")
     sys_app_gui = os.path.join(tree, "system", "app", "graphical")
+    apjdo = os.path.join(tree, "APJDO")
     repo = os.path.join(tree, "repo")
     upd = os.path.join(tree, "upd")
-    for d in (app_sh, app_gui, sys_app_sh, sys_app_gui, repo, upd):
+    for d in (app_dir, app_sh, app_gui, sys_app_sh, sys_app_gui, apjdo, repo, upd):
         os.makedirs(d, exist_ok=True)
-
-    open(os.path.join(app_sh, "CALC.JAJ"), "wb").write(jaj)
-    open(os.path.join(app_sh, "计算机.TXT"), "w", encoding="utf-8").write(
-        "NovaOS 1.0 命令行计算器\n"
-        "\n"
-        "用法：exec /app/sh/CALC.JAJ (1+2)*3^2\n"
-        "      calc (1+2)*3^2            内置同名命令，结果一致\n"
-        "\n"
-        "支持 + - * / % ^ 括号 sqrt() abs() sqr()，结果为整数时不带小数点。\n")
-    open(os.path.join(app_gui, "计算器.GUI"), "w", encoding="utf-8").write(
-        "# NovaOS GUI app descriptor, one key per line\n"
-        "name=计算器\n"
-        "kind=builtin-gui\n"
-        "open=calc\n"
-        "modes=basic,advanced\n")
+    open(os.path.join(apjdo, "README.TXT"), "w", encoding="utf-8").write(
+        "APJDO - every archive apj downloaded goes here and stays here.\n"
+        "Nothing cleans this directory automatically; `apj clean` empties it.\n")
 
     # packages: the same program, two versions, so version pinning is visible
     pkg_10 = mkpkg.store_zip([
@@ -399,8 +392,55 @@ def build_apps_and_packages(tree):
         "  graphical/ windowed programs\n"
         "installed.txt keeps the name, version and kind of every installed app.\n")
 
-    print("  apps    : /app/sh/CALC.JAJ ({} bytes), /repo 2 packages, /upd 1 overlay"
-          .format(len(jaj)))
+    # --- the same repository, published on the website, so a networked apj
+    # --- can fetch <base>/app/app.txt + <base>/app/<file> and
+    # --- <base>/jsu/jsu.txt + <base>/jsu/JAVAOS<ver>.UPD.ZIP
+    docs = os.path.join(ROOT, "docs")
+    dapp = os.path.join(docs, "app")
+    djsu = os.path.join(docs, "jsu")
+    os.makedirs(dapp, exist_ok=True)
+    os.makedirs(djsu, exist_ok=True)
+    index_text = open(os.path.join(repo, "index.txt"), encoding="utf-8").read()
+    open(os.path.join(dapp, "calc-1.0.jaj.zip"), "wb").write(pkg_10)
+    open(os.path.join(dapp, "calc-1.1.jaj.zip"), "wb").write(pkg_11)
+
+    # one package that only exists on the mirror: `apj install count` has to
+    # download it into /APJDO, which is what the network path is for.
+    count_jaj = None
+    count_bin = os.path.join(BUILD, "user", "count.bin")
+    count_elf = os.path.join(BUILD, "user", "count.elf")
+    if os.path.isfile(count_bin) and os.path.isfile(count_elf):
+        crva = None
+        csym = subprocess.run(["nm", "-n", count_elf], capture_output=True, text=True).stdout
+        for line in csym.splitlines():
+            parts = line.split()
+            if len(parts) == 3 and parts[2] == "_start":
+                crva = int(parts[0], 16) - JAJ_LOAD_BASE
+        if crva is not None:
+            count_jaj = b"JAJ1" + struct.pack("<I", crva) + open(count_bin, "rb").read()
+    extra = ""
+    if count_jaj:
+        pkg_count = mkpkg.store_zip([
+            ("manifest.txt", mkpkg.manifest("count", "v1.0", "sh", "COUNT.JAJ")),
+            ("COUNT.JAJ", count_jaj),
+        ])
+        open(os.path.join(dapp, "count-1.0.jaj.zip"), "wb").write(pkg_count)
+        extra = "count v1.0 sh count-1.0.jaj.zip {} \n".format(len(pkg_count))
+    open(os.path.join(dapp, "app.txt"), "w", encoding="utf-8").write(index_text + extra)
+    open(os.path.join(dapp, "README.TXT"), "w", encoding="utf-8").write(
+        "This folder is the apj app repository.\n"
+        "app.txt lists: name version kind file size\n"
+        "apj on a networked machine fetches app.txt and the .jaj.zip files below.\n")
+    open(os.path.join(djsu, "JAVAOS1.1.UPD.ZIP"), "wb").write(overlay)
+    open(os.path.join(djsu, "jsu.txt"), "w", encoding="utf-8").write(
+        "version file size\n"
+        "v1.1 JAVAOS1.1.UPD.ZIP {} \n".format(len(overlay)))
+    open(os.path.join(djsu, "README.TXT"), "w", encoding="utf-8").write(
+        "System update archives: JAVAOS<version>.UPD.ZIP, unpacked over /system "
+        "by `apj updsys v<version>`.\n")
+
+    print("  apps    : /app empty by design, /repo 2 packages, /upd 1 overlay, "
+          "docs/app + docs/jsu mirror published")
 
 
 def build(args):
@@ -497,9 +537,12 @@ def build(args):
                 shutil.copytree(src, dst)
             else:
                 shutil.copyfile(src, dst)
+    # 1.0: calculator/count ship as apj packages only, so they must not also
+    # sit in the JAFS root - `apj install` is the one way in.
+    skip_root = {"CALC.JAJ", "COUNT.JAJ"}
     for name in sorted(os.listdir(STAGE)):          # rootfs + .jaj programs go to JAFS root
         src = os.path.join(STAGE, name)
-        if os.path.isfile(src):
+        if os.path.isfile(src) and name not in skip_root:
             shutil.copyfile(src, os.path.join(jafs_tree, name))
 
     # --- 1.0: app tree, package repository and the system updater -----

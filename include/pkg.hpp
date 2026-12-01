@@ -55,6 +55,17 @@ public:
     /* System update overlay: /upd/JAVAOS<ver>.UPD.ZIP -> /system/* */
     bool updsys(const char* version, char* msg, int errlen);
 
+    /* 1.0 networking: pull /app/app.txt + /jsu/jsu.txt from the mirror named
+     * in /system/apj.cfg (default http://10.0.2.2:8000), keep a copy in
+     * /APJDO and refresh /repo/index.txt.  False when there is no NIC. */
+    bool refresh(char* msg, int errlen);
+
+    /* Empties /APJDO (the download cache); never called automatically. */
+    int clean(char* msg, int errlen);
+    int cache_files() const { return cache_n_; }
+    const char* base_url() const { return base_; }
+    bool remote() const { return remote_; }
+
     /* Reads /system/app/installed.txt into the entry table (installed flags). */
     bool load_installed();
     int installed_count() const { return n_installed_; }
@@ -77,6 +88,12 @@ private:
     char err_[48] = {};
     Installed inst_[kMaxPkg];
     int n_installed_ = 0;
+    char base_[80] = "http://10.0.2.2:8000";
+    int cache_n_ = 0;
+    bool remote_ = false;
+
+    void load_config();
+    bool download_file(const char* name, char* out, int outlen, char* msg, int errlen);
 
     bool register_install(const char* name, const char* version, const char* kind,
                           char* msg, int errlen);

@@ -250,8 +250,9 @@ int Jafs::dir_lookup(int dir, const char* name) {
 }
 
 bool Jafs::dir_add(int dir, const char* name, int ino) {
-    uint32_t size = inode_size(dir);
-    uint32_t nblocks = (size + kBlockBytes - 1) / kBlockBytes;
+    (void)name;
+    uint32_t size = inode_size(dir);            /* entries * 4 */
+    uint32_t nblocks = kstd::read_u32(inodes_ + dir * kInodeSize + 8);
 
     /* try to fit into the tail block */
     if (nblocks) {
@@ -272,7 +273,7 @@ bool Jafs::dir_add(int dir, const char* name, int ino) {
     if (!write_block((uint32_t)blk, block_)) return false;
     kstd::write_u32(inodes_ + dir * kInodeSize + 12 + (int)nblocks * 4, (uint32_t)blk);
     kstd::write_u32(inodes_ + dir * kInodeSize + 8, nblocks + 1);
-    kstd::write_u32(inodes_ + dir * kInodeSize + 4, (nblocks + 1) * kBlockBytes);
+    kstd::write_u32(inodes_ + dir * kInodeSize + 4, nblocks * kBlockBytes + 4);
     flush_inode(dir);
     return flush_bitmap();
 }
@@ -280,7 +281,7 @@ bool Jafs::dir_add(int dir, const char* name, int ino) {
 bool Jafs::dir_remove(int dir, int ino) {
     static uint8_t dirbuf[512 * 12];
     uint32_t size = inode_size(dir);
-    uint32_t nblocks = (size + kBlockBytes - 1) / kBlockBytes;
+    uint32_t nblocks = kstd::read_u32(inodes_ + dir * kInodeSize + 8);
     if (nblocks > (uint32_t)kMaxBlocks) return fail("directory too large");
 
     for (uint32_t b = 0; b < nblocks; ++b) {
@@ -357,8 +358,8 @@ bool Jafs::stat(const char* path, JafsStat* out) {
 }
 
 int Jafs::scan_dir(int dir, JafsStat* out, int max, char* err, int errlen) {
-    uint32_t size = inode_size(dir);
-    uint32_t nblocks = (size + kBlockBytes - 1) / kBlockBytes;
+    uint32_t size = inode_size(dir);            /* directory size counts entries (4 B each) */
+    uint32_t nblocks = kstd::read_u32(inodes_ + dir * kInodeSize + 8);
     int count = 0;
     for (uint32_t b = 0; b < nblocks && b < (uint32_t)kMaxBlocks; ++b) {
         if (!read_block(inode_block(dir, (int)b), block_)) {

@@ -96,13 +96,35 @@
     </div>
     <div class="card">
       <h2>apj</h2>
-      <p>Its own package manager. <code>apj list</code>, <code>apj install calc</code>, <code>apj install v1.0 calc</code>, <code>apj updsys v1.1</code>. Packages are STORE-only <code>.jaj.zip</code> archives unpacked straight into <code>/system/app/sh</code> or <code>/system/app/graphical</code>.</p>
+      <p>Its own package manager, and it installs <b>over the network</b>: <code>apj update</code> pulls the index from this site, <code>apj install count</code> downloads the archive into <code>/APJDO</code> and unpacks it into <code>/app/sh</code> or <code>/app/graphical</code>. <code>/app</code> starts out empty; <code>apj clean</code> empties the download cache.</p>
     </div>
     <div class="card">
       <h2>Accounts</h2>
       <p><code>usr add</code>, <code>su</code>, <code>whoami</code>. Three levels: admin, user, guest. Only admin may install packages; everyone else gets <code>apj: permission denied (admin only)</code>.</p>
     </div>
   </div>
+
+  <section id="repo">
+    <h2>Package repository</h2>
+    <p>These two folders are the repository 1.0 talks to. <code>apj</code> fetches
+      <code>app/app.txt</code> for the app index and <code>jsu/jsu.txt</code> for system
+      updates, then downloads the matching archive into <code>/APJDO</code> before unpacking.</p>
+    <table>
+      <tr><th>Package</th><th>Version</th><th>Kind</th><th>File</th><th>Command</th></tr>
+      <tr><td>calc</td><td>v1.1</td><td>sh</td><td><a href="app/calc-1.1.jaj.zip">calc-1.1.jaj.zip</a></td><td><code>apj install calc</code></td></tr>
+      <tr><td>calc</td><td>v1.0</td><td>sh</td><td><a href="app/calc-1.0.jaj.zip">calc-1.0.jaj.zip</a></td><td><code>apj install v1.0 calc</code></td></tr>
+      <tr><td>count</td><td>v1.0</td><td>sh</td><td><a href="app/count-1.0.jaj.zip">count-1.0.jaj.zip</a></td><td><code>apj install count</code></td></tr>
+      <tr><td>system overlay</td><td>v1.1</td><td>jsu</td><td><a href="jsu/JAVAOS1.1.UPD.ZIP">JAVAOS1.1.UPD.ZIP</a></td><td><code>apj updsys v1.1</code></td></tr>
+    </table>
+    <p style="margin-top:14px">
+      <a class="btn" href="app/app.txt">app/app.txt</a>
+      <a class="btn" href="jsu/jsu.txt">jsu/jsu.txt</a>
+      <a class="btn" href="app/README.TXT">app/README</a>
+      <a class="btn" href="jsu/README.TXT">jsu/README</a>
+    </p>
+    <p style="font-size:13px;opacity:.75">A networked NovaOS uses <code>http://10.0.2.2:8000</code> as mirror base by default
+      (QEMU user networking); change it with <code>url=</code> in <code>/system/apj.cfg</code>. Without a NIC, <code>apj</code> falls back to the bundled <code>/repo</code>.</p>
+  </section>
 
   <section>
     <h2>Screens</h2>
@@ -118,6 +140,10 @@
       <figure>
         <img src="screenshot-10-apj.png" alt="apj list, install latest and install a pinned version">
         <figcaption>1.0 &mdash; <code>apj list</code>, <code>apj install calc</code> (latest) and <code>apj install v1.0 calc</code></figcaption>
+      </figure>
+      <figure>
+        <img src="screenshot-10-net.png" alt="apj update and install count over virtio-net into /APJDO">
+        <figcaption>1.0 &mdash; <code>apj update</code> then <code>apj install count</code>: index and archive come from the site, land in <code>/APJDO</code>, unpack to <code>/app/sh</code>, and the program runs</figcaption>
       </figure>
       <figure>
         <img src="screenshot-10-usr-add.png" alt="usr add bob with an empty password: yellow warning and YES/NO prompt">
@@ -155,7 +181,7 @@
     <h2>Versions</h2>
     <table>
       <tr><th>Release</th><th>What changed</th><th>In the browser</th><th>Disk image</th></tr>
-      <tr><td><a href="https://github.com/17851787736/novaos/releases/tag/v1.0">v1.0</a></td><td><b>first stable release</b> &mdash; <code>apj</code> packages (<code>.jaj.zip</code>, <code>/system/app/</code>, <code>apj updsys</code>), admin/user/guest accounts with <code>usr</code>/<code>su</code>, calculator in the shell and on the desktop (phone pad + advanced mode)</td><td><a href="play.html?v=v1.0">&#9654; run</a></td><td><a href="https://github.com/17851787736/novaos/releases/download/v1.0/novaos.img">.img</a></td></tr>
+      <tr><td><a href="https://github.com/17851787736/novaos/releases/tag/v1.0">v1.0</a></td><td><b>first stable release</b> &mdash; networked <code>apj</code> (<code>/app</code>, <code>/APJDO</code> cache, <code>apj update/install/clean/updsys</code>), admin/user/guest accounts with <code>usr</code>/<code>su</code>, calculator in the shell and on the desktop (phone pad + advanced mode)</td><td><a href="play.html?v=v1.0">&#9654; run</a></td><td><a href="https://github.com/17851787736/novaos/releases/download/v1.0/novaos.img">.img</a></td></tr>
       <tr><td><a href="https://github.com/17851787736/novaos/releases/tag/v0.9">v0.9</a></td><td>keyboard focus and click-to-raise, walkable directories, file viewer, Esc works</td><td><a href="play.html?v=v0.9">&#9654; run</a></td><td><a href="https://github.com/17851787736/novaos/releases/download/v0.9/novaos.img">.img</a></td></tr>
       <tr><td><a href="https://github.com/17851787736/novaos/releases/tag/v0.8">v0.8</a></td><td>partial-screen presenter: a frame copies ~2&nbsp;KB instead of 1.9&nbsp;MB; <code>fps</code> and <code>mem</code></td><td><a href="play.html?v=v0.8">&#9654; run</a></td><td><a href="https://github.com/17851787736/novaos/releases/download/v0.8/novaos.img">.img</a></td></tr>
       <tr><td><a href="https://github.com/17851787736/novaos/releases/tag/v0.7.5">v0.7.5</a></td><td>the whole disk is one JAFS partition; double indirect extents, files up to 8&nbsp;MiB</td><td><a href="play.html?v=v0.7.5">&#9654; run</a></td><td><a href="https://github.com/17851787736/novaos/releases/download/v0.7.5/novaos.img">.img</a></td></tr>

@@ -11,5 +11,6 @@ void cmd10_usr(int argc, char** argv);
 void cmd10_su(int argc, char** argv);
 void cmd10_whoami(int argc, char** argv);
 void cmd10_calc(int argc, char** argv);
+void cmd10_net(int argc, char** argv);
 
 }  // namespace nova

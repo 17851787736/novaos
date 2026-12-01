@@ -10,7 +10,7 @@
 <https://17851787736.github.io/novaos/play.html?v=v1.0>
 
 当前版本 **1.0**：**第一个正式版 —— 有了包管理器和账号系统**，桌面上多了第三个窗口：计算器。
-`apj` 从 `/repo` 装 `.jaj.zip` 包（解压出的 `.jaj` 自动登记到 `/system/app/sh` 或 `/system/app/graphical`），
+`apj` 联网从网站上的 `/app`、`/jsu` 两个包目录抓 `.jaj.zip` 包（先缓存进 `/APJDO`，再解到 `/app/sh` 或 `/app/graphical`），
 `apj updsys v<ver>` 用 `/upd` 里的整包覆盖 `/system`；`usr add` / `su` / `whoami` 管三级账号
 （admin / user / guest），只有 admin 能用 `apj`，来宾和普通用户会被 `apj: permission denied (admin only)` 挡住。
 系统目录新开 `/system/app/` 专门放第三方 app，`/app/sh/` 放命令行程序、`/app/graphical/` 放图形程序。
@@ -77,23 +77,33 @@
 
 ![calc advanced](docs/screenshot-10-calc-advanced.png)
 
-### apj：装包、看仓库、升级系统
+### apj：联网装包、缓存、升级系统
 
-- 仓库就是 JAFS 里的 `/repo/`：`index.txt` 一行一个包（`name version kind file size`），
-  旁边躺着 `calc-1.0.jaj.zip`、`calc-1.1.jaj.zip` 这种包体。`apj list` 把两个版本都列出来，
-  已装的标 `installed`，没装的标 `available`。
-- `apj install calc` 取最新版本（按版本号比较，不是按文件名），装完打印
-  `apj: calc installed -> /system/app/sh v1.1`；`apj install v1.0 calc` 钉住老版本；
-  版本不存在说 `no such version: v0.9`，包不存在说 `no such app: foo`，全是英文。
-- 包格式是 `名称-版本.jaj.zip`，只允许 STORE（不压缩）条目 —— 内核里那套 ZIP 读取
-  只认中央目录 + 本地头 + 原样拷贝数据，24 KiB 静态缓冲，不 malloc。
-  解出来的 `.jaj` 由安装流程直接写进 `/system/app/<kind>/`，同时登记进
-  `/system/app/installed.txt`（`name<TAB>version<TAB>kind`）。`kind` 决定去处：
-  `sh` → `/system/app/sh`，`graphical` → `/system/app/graphical`。
-- `apj updsys v1.1` 从 `/upd/JAVAOS1.1.UPD.ZIP` 解出整包覆盖 `/system`
-  （把 `.upd.zip` 当成普通 zip 看，里面是 `version.txt`、`boot.cfg` 这类系统文件）。
-  实测升级后 `cat /system/version.txt` 变成 `NovaOS 1.1 (system overlay applied by apj updsys)`。
-- `apj update` 重新扫一遍 `/repo/index.txt`，不用重启就能看到新扔进仓库的包。
+- **仓库在网站上**：`docs/app/` 放应用包（`app.txt` + `calc-1.0.jaj.zip` 这种包体），
+  `docs/jsu/` 放系统更新包（`jsu.txt` + `JAVAOS1.1.UPD.ZIP`）。内核这边默认镜像地址
+  `http://10.0.2.2:8000`（QEMU user networking 的宿主），可以在 `/system/apj.cfg` 里用
+  `url=` 改成别的地址。
+- 联网链路是内核自己写的：legacy virtio-net PCI 驱动 + ARP/IPv4/TCP + HTTP/1.0 GET，
+  全轮询无中断，只支持 `http://<ipv4>[:port]/path`（不做 DNS、不做 HTTPS）。
+  `net` 打印网卡状态（`virtio-net up, 10.0.2.15/24 (mac 52:54:00:12:34:56)`），
+  `net get <url>` 直接抓一段正文回来。
+- `apj update` 取 `<base>/app/app.txt` 写进 `/repo/index.txt`，顺手把 `jsu.txt` 拉下来；
+  装包时先看 `/repo` 有没有本地包体，没有就 `<base>/app/<file>` 下载进 **`/APJDO`** 再解包。
+  实测：`apj: downloaded count-1.0.jaj.zip -> /APJDO (4476 B)`，
+  `apj: count installed -> /app/sh v1.0`（`count` 这个包只存在于网页上，专门用来验联网路径）。
+- **`/app` 初始是空的**：镜像里只有 `app/sh`、`app/graphical` 两个空层，装完才有东西；
+  包体解出来的 `.jaj` 落进 `/app/<kind>/`，同时登记进 `/system/app/installed.txt`
+  （`name<TAB>version<TAB>kind`）。
+- **`/APJDO` 是下载缓存**：下载的包体和 `app.txt` / `jsu.txt` 都堆在这，从不自动清理，
+  `apj clean` 才逐文件删掉（实测 `apj: removed 4 file(s) from /APJDO`，再 `jls /APJDO` 是 empty）。
+- `apj install calc` 取最新版本（按版本号比较），`apj install v1.0 calc` 钉住老版本；
+  版本不存在说 `no such version: v9.9`，包不存在说 `no such app: nope`，全是英文。
+- `apj updsys v1.1` 找 `JAVAOS1.1.UPD.ZIP`：`/APJDO` 缓存 → `/upd/` 本地 → 再从网页下载，
+  解出的整包覆盖 `/system`（`.upd.zip` 就当普通 zip 看，里面是 `version.txt`、`boot.cfg`）。
+- 没有网卡时 `apj` 回退到镜像自带的 `/repo`（开机那行会灰字打
+  `net: no ethernet controller - apj falls back to /repo`），网页体验页（v86）就是这条路。
+- 版本信息：`cat /system/version.txt` → `NovaOS 1.0`，`apj version` → `apj 1.0 - NovaOS 1.0 package manager`。
+
 
 ### 账号：admin / user / guest
 
