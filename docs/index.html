@@ -142,8 +142,12 @@
         <figcaption>1.0 &mdash; <code>apj list</code>, <code>apj install calc</code> (latest) and <code>apj install v1.0 calc</code></figcaption>
       </figure>
       <figure>
-        <img src="screenshot-10-net.png" alt="apj update and install count over virtio-net into /APJDO">
-        <figcaption>1.0 &mdash; <code>apj update</code> then <code>apj install count</code>: index and archive come from the site, land in <code>/APJDO</code>, unpack to <code>/app/sh</code>, and the program runs</figcaption>
+        <img src="screenshot-10-net.png" alt="virtio-net up, apj update, apj install count downloading into /APJDO">
+        <figcaption>1.0 &mdash; <code>net</code> reports the virtio-net adapter, <code>apj update</code> pulls the index from the site, <code>apj install count</code> lands the archive in <code>/APJDO</code> before unpacking</figcaption>
+      </figure>
+      <figure>
+        <img src="screenshot-10-net-apps.png" alt="installed programs in /app/sh, version.txt and apj version">
+        <figcaption>1.0 &mdash; after installing: <code>/app/sh</code> holds count and calc, <code>/system/version.txt</code> is <b>NovaOS 1.0</b>, <code>apj version</code> says <code>apj 1.0</code></figcaption>
       </figure>
       <figure>
         <img src="screenshot-10-usr-add.png" alt="usr add bob with an empty password: yellow warning and YES/NO prompt">
