@@ -1,2 +1,2 @@
 #pragma once
-#define NOVA_BUILD_STAMP "12-01 20:30"
+#define NOVA_BUILD_STAMP "12-10 22:19"

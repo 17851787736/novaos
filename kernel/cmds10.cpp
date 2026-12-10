@@ -9,6 +9,8 @@
 #include "users.hpp"
 #include "pkg.hpp"
 #include "net.hpp"
+#include "assoc.hpp"
+#include "jaj.hpp"
 #include "calc.hpp"
 #include "jafs.hpp"
 #include "kstd.hpp"
@@ -336,6 +338,142 @@ void cmd10_net(int argc, char** argv) {
     kstd::append_str(line, "   ip 10.0.2.15/24   mirror 10.0.2.2", sizeof(line));
     say(line);
     say("     usage: net get http://10.0.2.2:8000/app/app.txt");
+}
+
+/* ---- 1.1: file associations --------------------------------------- */
+
+void cmd10_assoc(int argc, char** argv) {
+    if (argc >= 4 && kstd::strcmp(argv[1], "set") == 0) {
+        const char* ext = argv[2];
+        int h = AssocTable::handler_by_name(argv[3]);
+        if (h < 0) {
+            say("assoc: unknown handler (use viewer, exec or shell)");
+            return;
+        }
+        if (!assoc.set(ext, h)) {
+            say("assoc: cannot write /system/assoc.txt");
+            return;
+        }
+        char line[64];
+        kstd::copy(line, "assoc: ", sizeof(line));
+        kstd::append_str(line, ext, sizeof(line));
+        kstd::append_str(line, " -> ", sizeof(line));
+        kstd::append_str(line, AssocTable::handler_name(h), sizeof(line));
+        say(line);
+        return;
+    }
+    if (argc >= 2 && kstd::strcmp(argv[1], "reload") == 0) {
+        assoc.load();
+        say("assoc: reloaded /system/assoc.txt");
+        return;
+    }
+    char line[80];
+    kstd::copy(line, "assoc: ", sizeof(line));
+    char cnt[8];
+    int v = assoc.count(), k = 0, rn = 0;
+    char rev[8];
+    if (v == 0) rev[rn++] = '0';
+    while (v > 0 && rn < 7) { rev[rn++] = (char)('0' + v % 10); v /= 10; }
+    while (rn > 0) cnt[k++] = rev[--rn];
+    cnt[k] = 0;
+    kstd::append_str(line, cnt, sizeof(line));
+    kstd::append_str(line, " rule(s) from ", sizeof(line));
+    kstd::append_str(line, "/system/assoc.txt", sizeof(line));
+    kstd::append_str(line, assoc.from_file() ? "" : "  (missing - built-in defaults)", sizeof(line));
+    say(line);
+    for (int i = 0; i < assoc.count(); ++i) {
+        char row[40];
+        kstd::copy(row, "  ", sizeof(row));
+        kstd::append_str(row, assoc.ext_at(i), sizeof(row));
+        pad_to(row, 12, assoc.ext_at(i), (int)sizeof(row));
+        kstd::append_str(row, AssocTable::handler_name(assoc.handler_at(i)), sizeof(row));
+        say(row);
+    }
+    say("     usage: assoc | assoc set <ext> <viewer|exec|shell> | assoc reload");
+}
+
+/* `open` asks the table what to do with a file, the same way the desktop does */
+void cmd10_open(int argc, char** argv) {
+    if (argc < 2) { say("usage: open <file>"); return; }
+    const char* path = argv[1];
+    int h = assoc.handler_for(path);
+    char line[96];
+    kstd::copy(line, "open: ", sizeof(line));
+    kstd::append_str(line, path, sizeof(line));
+    kstd::append_str(line, " -> ", sizeof(line));
+    kstd::append_str(line, AssocTable::handler_name(h), sizeof(line));
+    say(line);
+
+    if (h == kAssocExec) {
+        char err[48] = {};
+        int code = jaj_run(path, argc - 1, argv + 1, err, sizeof(err));
+        if (code < 0) {
+            kstd::copy(line, "exec: ", sizeof(line));
+            kstd::append_str(line, err, sizeof(line));
+            say(line);
+            return;
+        }
+        kstd::copy(line, "[program exited with code ", sizeof(line));
+        char num[8];
+        int v = code, k = 0, rn = 0;
+        char rev[8];
+        if (v == 0) rev[rn++] = '0';
+        while (v > 0 && rn < 7) { rev[rn++] = (char)('0' + v % 10); v /= 10; }
+        while (rn > 0) num[k++] = rev[--rn];
+        num[k] = 0;
+        kstd::append_str(line, num, sizeof(line));
+        kstd::append_str(line, "]", sizeof(line));
+        say(line);
+        return;
+    }
+    if (h == kAssocSound) { assoc_play(path); return; }
+    if (h == kAssocShell) {
+        static char script[1024];
+        uint32_t n = 0;
+        if (!jafs.read_file(path, (uint8_t*)script, sizeof(script) - 1, &n)) {
+            kstd::copy(line, "open: ", sizeof(line));
+            kstd::append_str(line, jafs.error(), sizeof(line));
+            say(line);
+            return;
+        }
+        script[n] = 0;
+        char* p = script;
+        while (*p) {
+            char* e = p;
+            while (*e && *e != '\n') ++e;
+            char more = *e;
+            *e = 0;
+            if (*p && *p != '#') shell_exec_line(p);
+            if (!more) break;
+            p = e + 1;
+        }
+        return;
+    }
+
+    static uint8_t buf[4096];
+    uint32_t size = 0;
+    if (!jafs.read_file(path, buf, sizeof(buf) - 1, &size)) {
+        kstd::copy(line, "open: ", sizeof(line));
+        kstd::append_str(line, jafs.error(), sizeof(line));
+        say(line);
+        return;
+    }
+    buf[size] = 0;
+    say_num("open: viewer, ", (long)size);
+    int start = 0;
+    int shown = 0;
+    for (uint32_t i = 0; i <= size && shown < 12; ++i) {
+        if (i == size || buf[i] == '\n') {
+            char out[80];
+            int c = (int)i - start;
+            if (c > 76) c = 76;
+            if (c > 0) kstd::copy_bytes(out, buf + start, (size_t)c);
+            out[c] = 0;
+            say(out);
+            ++shown;
+            start = (int)i + 1;
+        }
+    }
 }
 
 }  // namespace nova

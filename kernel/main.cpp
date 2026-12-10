@@ -28,6 +28,7 @@
 #include "say.hpp"
 #include "users.hpp"
 #include "pkg.hpp"
+#include "assoc.hpp"
 #include "net.hpp"
 #include "calc.hpp"
 #include "shell10.hpp"
@@ -167,6 +168,8 @@ const Command kCommands[] = {
     {"wav", "wav <file>", "play a PCM WAV from the disk", "播放磁盘上的 PCM WAV", cmd_wav},
     {"mp3", "mp3 <file>", "decode + play an MP3 (minimp3)", "用 minimp3 解码播放 MP3", cmd_mp3},
     {"apj", "apj list|install|update|updsys|clean", "1.0 package manager (admin only)", "1.0 包管理器：安装/更新/系统升级（仅管理员）", cmd10_apj},
+    {"assoc", "assoc | assoc set <ext> <h>", "file associations (/system/assoc.txt)", "文件关联表：查看 / 修改打开方式", cmd10_assoc},
+    {"open", "open <file>", "open a file the way the desktop would", "按文件关联打开一个文件", cmd10_open},
     {"net", "net | net get <url>", "network card state and a plain-HTTP fetch", "网卡状态与 HTTP 下载（apj 联网用）", cmd10_net},
     {"usr", "usr add <name>|usr list", "accounts: add a user, list them", "用户管理：新建用户 / 列出用户", cmd10_usr},
     {"su", "su <name>", "switch account", "切换账户", cmd10_su},
@@ -1803,6 +1806,10 @@ void shell_loop() {
 
 
 }  // namespace
+
+/* 1.1: lets `open` run a .jsh with the same command table as the prompt */
+void shell_exec_line(char* line) { execute(line, 0); }
+
 }  // namespace nova
 
 /* ------------------------------------------------------------------ */
@@ -1944,6 +1951,9 @@ extern "C" void kmain() {
     if (jafs.mounted()) {
         users.load();
         pkg.scan("/repo");
+        assoc.load();
+        con << " assoc: " << assoc.count() << " rule(s) from " << assoc.path()
+            << (assoc.from_file() ? "" : " (built-in defaults)") << "\n";
         con << " apj: " << pkg.count() << " package(s) in " << pkg.repo()
             << "   login: " << users.me().name << " (" << users.level_name(users.me().level) << ")\n";
         int installed = pkg.installed_count();

@@ -1,4 +1,5 @@
 #include "jaj.hpp"
+#include "assoc.hpp"
 #include "console.hpp"
 #include "fat12.hpp"
 #include "jafs.hpp"
@@ -12,8 +13,19 @@ namespace nova {
 namespace {
 
 /* ---- the API table user programs call through ---- */
-void api_putc(char c) { con << c; }
-void api_puts(const char* text) { con << text; }
+/* 1.1: the desktop redirects this to its terminal window, so a .jaj opened
+ * from the file manager prints where the user can see it. */
+void (*g_out)(char) = nullptr;
+void (*g_clear)() = nullptr;
+
+void api_putc(char c) {
+    if (g_out) g_out(c);
+    else con << c;
+}
+void api_puts(const char* text) {
+    if (g_out) { for (const char* p = text; *p; ++p) g_out(*p); }
+    else con << text;
+}
 
 /* Non-blocking: returns -1 when no key is pending, so programs stay
  * responsive (they can sleep and poll). */
@@ -22,7 +34,10 @@ int api_getkey() {
     return k == KeyNone ? -1 : k;
 }
 
-void api_clear() { con.clear(); }
+void api_clear() {
+    if (g_clear) g_clear();
+    else con.clear();
+}
 uint32_t api_ticks() { return uptime_ticks(); }
 
 void api_sleep_ms(uint32_t ms) {
@@ -47,6 +62,11 @@ bool load_file(const char* file, void* dst, uint32_t max, uint32_t* size, char* 
 }
 
 }  // namespace
+
+void jaj_set_output(void (*putc)(char), void (*clear)()) {
+    g_out = putc;
+    g_clear = clear;
+}
 
 int jaj_run(const char* file, int argc, char** argv, char* err, unsigned errlen) {
     uint32_t size = 0;

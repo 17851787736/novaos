@@ -18,6 +18,8 @@
 #include "calc.hpp"
 #include "say.hpp"
 #include "shell10.hpp"
+#include "assoc.hpp"
+#include "jaj.hpp"
 #include "users.hpp"
 
 namespace nova {
@@ -82,6 +84,7 @@ const int kViewLines = 300;
 uint8_t g_vbuf[kViewMax];
 uint32_t g_vsize = 0;
 uint32_t g_vtotal = 0;         /* the file's real size on disk */
+bool g_vbinary = false;        /* not text: the viewer says so instead of drawing noise */
 char g_vname[64] = "";
 struct VLine { uint32_t off; uint16_t len; };
 VLine g_vline[kViewLines];
@@ -178,6 +181,13 @@ Rect win_rect(int idx) {
 void load_dir();
 void go_up();
 void open_entry(int i);
+void open_by_assoc(const char* path, const char* name, uint32_t size);
+void open_win(int idx);
+void run_line();
+void append_line(const char* s);
+void jaj_sink_putc(char c);
+void jaj_sink_clear();
+void jaj_sink_flush();
 void open_viewer(const char* path, const char* name, uint32_t size);
 void load_viewer(const char* path, const char* name, uint32_t size);
 
@@ -256,17 +266,118 @@ void open_entry(int i) {
         g_win[KFiles].top = 0;
         return;
     }
-    open_viewer(path, e->name, e->size);
+    open_by_assoc(path, e->name, e->size);
+}
+
+/* 1.1: /system/assoc.txt decides what "open" means.  .jaj goes back into the
+ * kernel as a program, .jsh runs line by line, everything else is text. */
+void open_by_assoc(const char* path, const char* name, uint32_t size) {
+    int h = assoc.handler_for(name);
+    if (h == kAssocExec) {
+        open_win(KTerm);
+        char line[80];
+        kstd::copy(line, "run ", sizeof(line));
+        kstd::append_str(line, path, sizeof(line));
+        append_line(line);
+        char err[48] = {};
+        char* argv[2];
+        argv[0] = (char*)path;
+        argv[1] = nullptr;
+        jaj_set_output(jaj_sink_putc, jaj_sink_clear);
+        int code = jaj_run(path, 1, argv, err, sizeof(err));
+        jaj_set_output(nullptr, nullptr);
+        jaj_sink_flush();
+        if (code < 0) {
+            char msg[96];
+            kstd::copy(msg, "exec: ", sizeof(msg));
+            kstd::append_str(msg, err, sizeof(msg));
+            append_line(msg);
+        } else {
+            char msg[48];
+            kstd::copy(msg, "[exited ", sizeof(msg));
+            char rev[8];
+            int rn = 0, v = code;
+            if (v == 0) rev[rn++] = '0';
+            while (v > 0 && rn < 7) { rev[rn++] = (char)('0' + v % 10); v /= 10; }
+            char num[8];
+            int k = 0;
+            while (rn > 0) num[k++] = rev[--rn];
+            num[k] = 0;
+            kstd::append_str(msg, num, sizeof(msg));
+            kstd::append_str(msg, "]", sizeof(msg));
+            append_line(msg);
+        }
+        focus_win(KTerm);
+        damage(win_rect(KTerm));
+        return;
+    }
+    if (h == kAssocSound) {
+        open_win(KTerm);
+        char line[80];
+        kstd::copy(line, "play ", sizeof(line));
+        kstd::append_str(line, path, sizeof(line));
+        append_line(line);
+        assoc_play(path);
+        focus_win(KTerm);
+        damage(win_rect(KTerm));
+        return;
+    }
+    if (h == kAssocShell) {
+        static char script[1024];
+        uint32_t n = 0;
+        open_win(KTerm);
+        if (!jafs.read_file(path, (uint8_t*)script, sizeof(script) - 1, &n)) {
+            char msg[96];
+            kstd::copy(msg, "sh: ", sizeof(msg));
+            kstd::append_str(msg, jafs.error(), sizeof(msg));
+            append_line(msg);
+        } else {
+            script[n] = 0;
+            char* p = script;
+            while (*p) {
+                char* e = p;
+                while (*e && *e != '\n') ++e;
+                char more = *e;
+                *e = 0;
+                if (*p && *p != '#') {
+                    kstd::copy(g_input, p, sizeof(g_input));
+                    g_input_n = (int)kstd::strlen(g_input);
+                    run_line();
+                }
+                if (!more) break;
+                p = e + 1;
+            }
+        }
+        focus_win(KTerm);
+        damage(win_rect(KTerm));
+        return;
+    }
+    open_viewer(path, name, size);
 }
 
 /* Wrap the file into lines that fit the window: cut at '\n', and hard-wrap
  * once the cell budget is used up (a wide glyph costs two cells). */
+/* A quick guess: NUL bytes or a pile of control characters mean the text
+ * viewer has nothing useful to show, so it says so instead of printing noise. */
+bool looks_binary(const uint8_t* b, uint32_t n) {
+    uint32_t sample = n < 512 ? n : 512;
+    int bad = 0;
+    for (uint32_t i = 0; i < sample; ++i) {
+        uint8_t c = b[i];
+        if (c == 0) return true;
+        if (c < 0x20 && c != '\n' && c != '\r' && c != '\t') ++bad;
+    }
+    return sample >= 32 && bad * 5 > (int)sample;
+}
+
 void load_viewer(const char* path, const char* name, uint32_t size) {
     g_vsize = 0;
     g_vline_n = 0;
     g_vtotal = size;
     kstd::copy(g_vname, name, sizeof(g_vname));
+    g_vbinary = false;
     if (!jafs.read_file(path, g_vbuf, kViewMax, &g_vsize)) g_vsize = 0;
+    else g_vbinary = looks_binary(g_vbuf, g_vsize);
     Window& w = g_win[KViewer];
     g_vcols = (w.r.w - 32) / 8;          /* keep a margin off the frame */
     if (g_vcols < 8) g_vcols = 8;
@@ -336,6 +447,41 @@ void append_line(const char* s) {
         --g_term_n;
     }
     kstd::copy(g_term[g_term_n++], s, kTermCols);
+}
+
+/* 1.1: a .jaj program opened from the file manager writes here instead of the
+ * text console, wrapping at the window width one line at a time. */
+char g_jline[kTermCols];
+int g_jlen = 0;
+
+void jaj_sink_putc(char c) {
+    if (c == '\r') return;
+    if (c == '\n') {
+        g_jline[g_jlen] = 0;
+        append_line(g_jline);
+        g_jlen = 0;
+        return;
+    }
+    if (g_jlen >= kTermCols - 1) {
+        g_jline[g_jlen] = 0;
+        append_line(g_jline);
+        g_jlen = 0;
+    }
+    g_jline[g_jlen++] = c;
+}
+
+void jaj_sink_clear() {
+    g_term_n = 0;
+    g_jlen = 0;
+    damage_all();
+}
+
+void jaj_sink_flush() {
+    if (g_jlen) {
+        g_jline[g_jlen] = 0;
+        append_line(g_jline);
+        g_jlen = 0;
+    }
 }
 
 void put_text(int px, int py, const char* s, uint32_t fg) {
@@ -785,7 +931,8 @@ void draw_window(int idx) {
         }
         if (drew == 0) {
             const char* why = "（空文件）";
-            if (g_vtotal > kViewMax) why = "（文件超过 8 KiB，查看器只读前 8 KiB）";
+            if (g_vbinary) why = "（二进制文件，文本查看器读不了；用 open 或改成对应的打开方式）";
+            else if (g_vtotal > kViewMax) why = "（文件超过 8 KiB，查看器只读前 8 KiB）";
             put_utf8(cx, cy, why, kDim, kWinBody);
         }
 
@@ -907,8 +1054,18 @@ void run_line() {
         g_exit = true;
         return;
     }
+    if (kstd::starts_with(cmd, "view ") || kstd::starts_with(cmd, "cat ")) {
+        const char* p = cmd + (cmd[1] == 'i' ? 5 : 4);   /* 5 for "view ", 4 for "cat " */
+        while (*p == ' ') ++p;
+        if (*p) {
+            const char* nm = p;
+            for (const char* q = p; *q; ++q) if (*q == '/') nm = q + 1;
+            open_by_assoc(p, nm, 0);
+            return;
+        }
+    }
     if (kstd::strcmp(cmd, "help") == 0) {
-        term_echo("内置命令：help ver ls app system files view term calc clear gui off");
+        term_echo("内置命令：help ver ls app system files view term calc assoc open clear gui off");
         return;
     }
     if (kstd::strcmp(cmd, "ver") == 0) {
@@ -940,11 +1097,21 @@ void run_line() {
                       kstd::strcmp(words[0], "su") == 0 ||
                       kstd::strcmp(words[0], "whoami") == 0 ||
                       kstd::strcmp(words[0], "calc") == 0 ||
+                      kstd::strcmp(words[0], "assoc") == 0 ||
+                      kstd::strcmp(words[0], "open") == 0 ||
                       kstd::strcmp(words[0], "计算器") == 0)) {
             if (kstd::strcmp(words[0], "apj") == 0) cmd10_apj(n, words);
             else if (kstd::strcmp(words[0], "usr") == 0) cmd10_usr(n, words);
             else if (kstd::strcmp(words[0], "su") == 0) cmd10_su(n, words);
             else if (kstd::strcmp(words[0], "whoami") == 0) cmd10_whoami(n, words);
+            else if (kstd::strcmp(words[0], "assoc") == 0) cmd10_assoc(n, words);
+            else if (kstd::strcmp(words[0], "open") == 0) {
+                /* a .jaj opened this way must print into this window too */
+                jaj_set_output(jaj_sink_putc, jaj_sink_clear);
+                cmd10_open(n, words);
+                jaj_set_output(nullptr, nullptr);
+                jaj_sink_flush();
+            }
             else cmd10_calc(n, words);
             damage_all();
             return;
@@ -1149,7 +1316,7 @@ void layout() {
     g_vsize = 0; g_vline_n = 0; g_vname[0] = 0;
     damage_all();
     append_line("NovaOS 1.0 桌面终端");
-    append_line("可用：help ver ls app system calc apj usr su whoami");
+    append_line("可用：help ver ls app system calc assoc open apj usr su whoami");
     append_line("点击窗口即可把键盘交给它，Esc 关闭窗口，再按一次退出桌面");
 }
 

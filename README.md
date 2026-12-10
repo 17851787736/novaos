@@ -105,6 +105,27 @@
 - 版本信息：`cat /system/version.txt` → `NovaOS 1.0`，`apj version` → `apj 1.0 - NovaOS 1.0 package manager`。
 
 
+### 文件关联：/system/assoc.txt
+
+- 以前文件管理器里回车，什么文件都丢给文本查看器——`.jaj` 打开是一堆乱码。现在打开方式由
+  `/system/assoc.txt` 决定，一行 `扩展名 处理方式`，注释用 `#`：
+
+  ```
+  txt viewer      # 文本查看器
+  jaj exec        # 内核直接把镜像装进去跑
+  jsh shell       # 逐行丢给命令表执行
+  wav sound       # 走 SB16 播放（mp3 同）
+  ```
+
+- 认不出的扩展名一律按 `viewer` 处理，所以 `assoc.txt` 丢了也不会把文件「打不开」，
+  内核里带一份同样的默认表，开机会打印 `assoc: 12 rule(s) from /system/assoc.txt`。
+- 三条命令：`assoc` 列出当前表，`assoc set <ext> <viewer|exec|shell|sound>` 改一行并写回文件，
+  `assoc reload` 重新读盘。`open <file>` 按同一张表打开文件，命令行和桌面行为一致。
+- `.jaj` 从桌面打开走的是内核的加载器：`open /HELLO.JAJ` → `open: /HELLO.JAJ -> exec`，
+  程序输出直接落在桌面终端窗口里（`jaj_set_output` 把 putc 重定向过去），退出码单独一行。
+- 二进制文件（wav/mp3 之类）如果被强制用文本查看器打开，查看器会说
+  `（二进制文件，文本查看器读不了…）`，而不是肯出乱码。
+
 ### 账号：admin / user / guest
 
 - 账号表落在 `/system/users.txt`，一行一个 `name:level:hash`，`level` 是

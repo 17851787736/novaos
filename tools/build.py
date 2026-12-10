@@ -386,6 +386,24 @@ def build_apps_and_packages(tree):
         "System updates live here as JAVAOS<version>.UPD.ZIP.\n"
         "apj updsys v1.1 unpacks JAVAOS1.1.UPD.ZIP and covers /system with it.\n")
 
+    # 1.1: the association table the desktop and `open` both read.  Editing this
+    # file is the supported way to change what a double-click does.
+    open(os.path.join(tree, "system", "assoc.txt"), "w", encoding="utf-8").write(
+        "# NovaOS file associations: <ext> <handler>\n"
+        "# handlers: viewer (text window), exec (kernel runs it), shell (script), sound\n"
+        "txt viewer\n"
+        "md  viewer\n"
+        "log viewer\n"
+        "cfg viewer\n"
+        "ini viewer\n"
+        "msg viewer\n"
+        "bat viewer\n"
+        "csv viewer\n"
+        "jaj exec\n"
+        "jsh shell\n"
+        "wav sound\n"
+        "mp3 sound\n")
+
     open(os.path.join(tree, "system", "app", "README.TXT"), "w", encoding="utf-8").write(
         "Third-party apps installed by apj land here:\n"
         "  sh/        command-line programs (.jaj run from the shell)\n"
