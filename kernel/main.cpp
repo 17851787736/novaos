@@ -1960,7 +1960,8 @@ extern "C" void kmain() {
         con << " acct: " << users.count() << " account(s), " << installed << " app(s) installed"
             << (installed ? "" : " - try 'apj install calc'") << "\n";
         if (net.probe()) {
-            con << " net: " << net.status() << " (mac " << net.mac() << ")\n";
+            con << " net: " << net.driver() << " " << net.mac() << ", "
+                << net.status() << " - 'net up' for DHCP\n";
         } else {
             con.set_color(Console::DarkGray);
             con << " net: " << net.status() << " - apj falls back to /repo\n";

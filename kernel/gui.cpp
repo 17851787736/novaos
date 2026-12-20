@@ -1099,12 +1099,14 @@ void run_line() {
                       kstd::strcmp(words[0], "calc") == 0 ||
                       kstd::strcmp(words[0], "assoc") == 0 ||
                       kstd::strcmp(words[0], "open") == 0 ||
+                      kstd::strcmp(words[0], "net") == 0 ||
                       kstd::strcmp(words[0], "计算器") == 0)) {
             if (kstd::strcmp(words[0], "apj") == 0) cmd10_apj(n, words);
             else if (kstd::strcmp(words[0], "usr") == 0) cmd10_usr(n, words);
             else if (kstd::strcmp(words[0], "su") == 0) cmd10_su(n, words);
             else if (kstd::strcmp(words[0], "whoami") == 0) cmd10_whoami(n, words);
             else if (kstd::strcmp(words[0], "assoc") == 0) cmd10_assoc(n, words);
+            else if (kstd::strcmp(words[0], "net") == 0) cmd10_net(n, words);
             else if (kstd::strcmp(words[0], "open") == 0) {
                 /* a .jaj opened this way must print into this window too */
                 jaj_set_output(jaj_sink_putc, jaj_sink_clear);
@@ -1316,7 +1318,7 @@ void layout() {
     g_vsize = 0; g_vline_n = 0; g_vname[0] = 0;
     damage_all();
     append_line("NovaOS 1.0 桌面终端");
-    append_line("可用：help ver ls app system calc assoc open apj usr su whoami");
+    append_line("可用：help ver ls app system calc assoc open net apj usr su whoami");
     append_line("点击窗口即可把键盘交给它，Esc 关闭窗口，再按一次退出桌面");
 }
 

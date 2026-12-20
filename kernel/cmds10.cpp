@@ -10,6 +10,7 @@
 #include "pkg.hpp"
 #include "net.hpp"
 #include "assoc.hpp"
+#include "hw.hpp"
 #include "jaj.hpp"
 #include "calc.hpp"
 #include "jafs.hpp"
@@ -328,16 +329,116 @@ void cmd10_net(int argc, char** argv) {
         say(out);
         return;
     }
+    /* net up / net dhcp: ask a DHCP server, no numbers typed by hand */
+    if (argc >= 2 && (kstd::strcmp(argv[1], "up") == 0 || kstd::strcmp(argv[1], "dhcp") == 0)) {
+        if (!net.ready() && !net.probe()) { say(net.status()); return; }
+        char err[56] = {};
+        say("net: sending DHCPDISCOVER ...");
+        bool ok = net.dhcp(err, sizeof(err));
+        if (!ok) { say(err); return; }
+        char ip[16], mask[16], gw[16], dns[16], line[112];
+        Net::ip_str(net.local_ip(), ip, sizeof(ip));
+        Net::ip_str(net.netmask(), mask, sizeof(mask));
+        Net::ip_str(net.gateway(), gw, sizeof(gw));
+        Net::ip_str(net.dns(), dns, sizeof(dns));
+        kstd::copy(line, "net: leased ", sizeof(line));
+        kstd::append_str(line, ip, sizeof(line));
+        kstd::append_str(line, "/", sizeof(line));
+        kstd::append_str(line, mask, sizeof(line));
+        kstd::append_str(line, "  gw ", sizeof(line));
+        kstd::append_str(line, gw, sizeof(line));
+        say(line);
+        kstd::copy(line, "     dns ", sizeof(line));
+        kstd::append_str(line, dns, sizeof(line));
+        kstd::append_str(line, "  lease ", sizeof(line));
+        char num[12], tmp[12];
+        int v = (int)net.lease_secs(), k = 0;
+        if (v == 0) tmp[k++] = '0';
+        while (v > 0 && k < 11) { tmp[k++] = (char)('0' + v % 10); v /= 10; }
+        int j = 0;
+        while (k > 0) num[j++] = tmp[--k];
+        num[j] = 0;
+        kstd::append_str(line, num, sizeof(line));
+        kstd::append_str(line, "s", sizeof(line));
+        say(line);
+        return;
+    }
+    /* net static <ip> <mask> <gw> [dns] */
+    if (argc >= 2 && kstd::strcmp(argv[1], "static") == 0) {
+        if (argc < 5) { say("usage: net static <ip> <mask> <gateway> [dns]"); return; }
+        uint32_t ip = 0, mask = 0, gw = 0, dns = 0;
+        if (!Net::parse_ipv4(argv[2], &ip) || !Net::parse_ipv4(argv[3], &mask) ||
+            !Net::parse_ipv4(argv[4], &gw)) {
+            say("net static: address, mask and gateway must be dotted quads");
+            return;
+        }
+        if (argc >= 6 && !Net::parse_ipv4(argv[5], &dns)) {
+            say("net static: dns must be a dotted quad");
+            return;
+        }
+        char err[56] = {};
+        if (!net.use_static(ip, mask, gw, dns, err, sizeof(err))) { say(err); return; }
+        say("net: static address set");
+        return;
+    }
+    /* net dns <host> */
+    if (argc >= 2 && kstd::strcmp(argv[1], "dns") == 0) {
+        if (argc < 3) { say("usage: net dns <host>"); return; }
+        if (!net.ready() && !net.probe()) { say(net.status()); return; }
+        uint32_t ip = 0;
+        char line[112];
+        if (!net.resolve(argv[2], &ip)) {
+            kstd::copy(line, "net dns: cannot resolve ", sizeof(line));
+            kstd::append_str(line, argv[2], sizeof(line));
+            say(line);
+            return;
+        }
+        char s[16];
+        Net::ip_str(ip, s, sizeof(s));
+        kstd::copy(line, "net dns: ", sizeof(line));
+        kstd::append_str(line, argv[2], sizeof(line));
+        kstd::append_str(line, " -> ", sizeof(line));
+        kstd::append_str(line, s, sizeof(line));
+        say(line);
+        return;
+    }
+    if (argc >= 2 && kstd::strcmp(argv[1], "down") == 0) {
+        net.down();
+        say("net: lease dropped, card still up");
+        return;
+    }
+
     if (!net.ready() && !net.probe()) { say(net.status()); return; }
-    char line[96];
+    char line[112];
     kstd::copy(line, "net: ", sizeof(line));
     kstd::append_str(line, net.status(), sizeof(line));
+    kstd::append_str(line, "   driver ", sizeof(line));
+    kstd::append_str(line, net.driver(), sizeof(line));
     say(line);
     kstd::copy(line, "     mac ", sizeof(line));
     kstd::append_str(line, net.mac(), sizeof(line));
-    kstd::append_str(line, "   ip 10.0.2.15/24   mirror 10.0.2.2", sizeof(line));
+    kstd::append_str(line, "   cfg ", sizeof(line));
+    kstd::append_str(line, net.source(), sizeof(line));
     say(line);
-    say("     usage: net get http://10.0.2.2:8000/app/app.txt");
+    if (net.configured()) {
+        char ip[16], mask[16], gw[16], dns[16];
+        Net::ip_str(net.local_ip(), ip, sizeof(ip));
+        Net::ip_str(net.netmask(), mask, sizeof(mask));
+        Net::ip_str(net.gateway(), gw, sizeof(gw));
+        Net::ip_str(net.dns(), dns, sizeof(dns));
+        kstd::copy(line, "     ip ", sizeof(line));
+        kstd::append_str(line, ip, sizeof(line));
+        kstd::append_str(line, "  mask ", sizeof(line));
+        kstd::append_str(line, mask, sizeof(line));
+        say(line);
+        kstd::copy(line, "     gw ", sizeof(line));
+        kstd::append_str(line, gw, sizeof(line));
+        kstd::append_str(line, "  dns ", sizeof(line));
+        kstd::append_str(line, dns, sizeof(line));
+        say(line);
+    }
+    say("     usage: net up | net static <ip> <mask> <gw> [dns] | net dns <host> | net down");
+    say("            net get http://example.com/  |  net diag");
 }
 
 /* ---- 1.1: file associations --------------------------------------- */

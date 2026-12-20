@@ -15,6 +15,17 @@
 （admin / user / guest），只有 admin 能用 `apj`，来宾和普通用户会被 `apj: permission denied (admin only)` 挡住。
 系统目录新开 `/system/app/` 专门放第三方 app，`/app/sh/` 放命令行程序、`/app/graphical/` 放图形程序。
 
+**下一版（1.1，开发中）做的是网卡**：现在不只有 virtio-net，还认 Intel 82540EM（`e1000`，
+QEMU `-device e1000`、VMware/VirtualBox 都用它）；地址不再写死成 `10.0.2.15`，
+`net up` 走 DHCP 拿 IP/掩码/网关/DNS/租期，`net static` 手工配，`net dns <host>` 真的去查 A 记录，
+`net get http://域名/路径` 能按名字上网。顺手修掉一个从 1.0 就在的隐蔽 bug：
+以太网会把短帧垫到 60 字节、再挂 4 字节 CRC，一个裸 TCP ACK 到驱动手里像是「6 字节数据」，
+把序号记账带偏，于是 HTTP 响应被当成乱序丢掉——表现就是小文件必然抓不到、大文件偶尔能成。
+
+![dhcp](docs/screenshot-11-net-state.png)
+
+![net get](docs/screenshot-11-net-http.png)
+
 0.9 是桌面能用了。`gui on` 切到 800×600×32 双缓冲桌面，`gui off` 回文本终端；
 桌面上两个真快捷方式（**文件管理器**、**终端**），点开是可拖动、可关闭的窗口；
 根目录 `app/`（放程序）和 `system/`（放内核与机器配置）在构建镜像时就写进 JAFS；
@@ -83,10 +94,20 @@
   `docs/jsu/` 放系统更新包（`jsu.txt` + `JAVAOS1.1.UPD.ZIP`）。内核这边默认镜像地址
   `http://10.0.2.2:8000`（QEMU user networking 的宿主），可以在 `/system/apj.cfg` 里用
   `url=` 改成别的地址。
-- 联网链路是内核自己写的：legacy virtio-net PCI 驱动 + ARP/IPv4/TCP + HTTP/1.0 GET，
-  全轮询无中断，只支持 `http://<ipv4>[:port]/path`（不做 DNS、不做 HTTPS）。
-  `net` 打印网卡状态（`virtio-net up, 10.0.2.15/24 (mac 52:54:00:12:34:56)`），
-  `net get <url>` 直接抓一段正文回来。
+- 联网链路是内核自己写的：网卡驱动 + ARP/IPv4/UDP/TCP + DHCP + DNS + HTTP/1.0 GET，
+  全轮询无中断。`net` 打印状态，`net up` 跑 DHCP，`net get <url>` 直接抓一段正文。
+- **两张网卡都认**：先找 virtio-net（PCI `1AF4:1000`/`1041`，legacy virtqueue），
+  再找 Intel 82540EM（`8086:100E`，QEMU `-device e1000`、VMware/VirtualBox 都给这张）。
+  `net` 那行会告诉当前用的是哪个驱动。
+- **地址不再写死**：`net up` 发 DHCPDISCOVER/REQUEST，拿回 IP、掩码、网关、DNS 和租期；
+  `net static <ip> <mask> <gw> [dns]` 手工配；`net down` 丢掉租约；`net dns <host>`
+  走 DNS 查 A 记录（实测 `example.com -> 172.66.147.243`）。`http_get` 在没配置时
+  会自己先跑一次 DHCP，所以 `apj` 不必先手动 `net up`。
+- 实测（QEMU user networking）：`net: leased 10.0.2.15/255.255.255.0  gw 10.0.2.2` /
+  `dns 10.0.2.3  lease 86400s`，随后 `net get http://10.0.2.2:8000/docs/app/app.txt` 拿回 140 B。
+- **修掉一个 1.0 就存在的隐蔽 bug**：以太网把短帧补齐到 60 字节并附 CRC，一个裸 TCP ACK
+  到了驱动手里像是「6 字节数据」，把序号记账带偏，于是响应被当成乱序丢掉——症状是
+  小文件必然抓不到、大文件偶尔能成。现在每帧都按自己的 IP 总长裁掉填充。
 - `apj update` 取 `<base>/app/app.txt` 写进 `/repo/index.txt`，顺手把 `jsu.txt` 拉下来；
   装包时先看 `/repo` 有没有本地包体，没有就 `<base>/app/<file>` 下载进 **`/APJDO`** 再解包。
   实测：`apj: downloaded count-1.0.jaj.zip -> /APJDO (4476 B)`，

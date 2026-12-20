@@ -36,7 +36,7 @@ JAFS_LBA = 2048                   # JAFS: the whole disk after the kernel, 1 MiB
 JAFS_SECTORS = 14336              # 8 MiB disk minus the 1 MiB head = 7 MiB
 JAFS_TYPE = 0x4A                  # MBR type byte of the JAFS partition
 
-KERNEL_SECTORS = 400              # 400 * 512 = 200 KiB reserved for the kernel
+KERNEL_SECTORS = 640              # 640 * 512 = 320 KiB reserved for the kernel
 IMAGE_BYTES = 8 * 1024 * 1024     # 8 MiB raw disk
 PART_LBA = JAFS_LBA               # only one partition now: JAFS
 PART_SECTORS = JAFS_SECTORS

@@ -99,6 +99,11 @@
       <p>Its own package manager, and it installs <b>over the network</b>: <code>apj update</code> pulls the index from this site, <code>apj install count</code> downloads the archive into <code>/APJDO</code> and unpacks it into <code>/app/sh</code> or <code>/app/graphical</code>. <code>/app</code> starts out empty; <code>apj clean</code> empties the download cache.</p>
     </div>
     <div class="card">
+      <h2>Network</h2>
+      <p>Two cards, one stack: <b>virtio-net</b> and Intel <b>e1000</b> (82540EM). <code>net up</code> runs DHCP and takes the lease the server hands out — address, mask, gateway, DNS, lease time. <code>net static</code> pins the four numbers, <code>net dns &lt;host&gt;</code> resolves A records, <code>net get http://host/path</code> fetches by name. ARP / IPv4 / UDP / TCP are all written here, polled, no interrupts.</p>
+      <p style="font-size:13px;opacity:.75">Also fixed a 1.0 bug: Ethernet pads short frames to 60 bytes and appends a CRC, so a bare TCP ACK looked like 6 bytes of payload and skewed the sequence numbers — small HTTP responses could never be read.</p>
+    </div>
+    <div class="card">
       <h2>Accounts</h2>
       <p><code>usr add</code>, <code>su</code>, <code>whoami</code>. Three levels: admin, user, guest. Only admin may install packages; everyone else gets <code>apj: permission denied (admin only)</code>.</p>
     </div>
@@ -148,6 +153,14 @@
       <figure>
         <img src="screenshot-10-net-apps.png" alt="installed programs in /app/sh, version.txt and apj version">
         <figcaption>1.0 &mdash; after installing: <code>/app/sh</code> holds count and calc, <code>/system/version.txt</code> is <b>NovaOS 1.0</b>, <code>apj version</code> says <code>apj 1.0</code></figcaption>
+      </figure>
+      <figure>
+        <img src="screenshot-11-net-state.png" alt="desktop terminal: net up DHCP lease on e1000, net prints ip/mask/gw/dns, net dns example.com resolves">
+        <figcaption>1.1 dev &mdash; <code>net up</code> takes a DHCP lease on an <b>e1000</b>, <code>net</code> prints ip/mask/gw/dns, <code>net dns example.com</code> resolves</figcaption>
+      </figure>
+      <figure>
+        <img src="screenshot-11-net-http.png" alt="desktop terminal: net get over http downloads the package index, 140 bytes">
+        <figcaption>1.1 dev &mdash; <code>net get http://10.0.2.2:8000/docs/app/app.txt</code> brings the package index back through the new stack</figcaption>
       </figure>
       <figure>
         <img src="screenshot-10-usr-add.png" alt="usr add bob with an empty password: yellow warning and YES/NO prompt">
