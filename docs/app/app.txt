@@ -1,4 +1,6 @@
-# name version kind file size
-calc v1.0 sh calc-1.0.jaj.zip 4501 
-calc v1.1 sh calc-1.1.jaj.zip 4501 
-count v1.0 sh count-1.0.jaj.zip 4476 
+# name version kind file size description
+calc v1.0 sh calc-1.0.jaj.zip 4531 four-function calculator
+calc v1.1 sh calc-1.1.jaj.zip 4531 four-function calculator
+curl v1.0 sh curl-1.0.jaj.zip 4761 http client (-o -I -i -v)
+browser v1.0 graphical browser-1.0.jaj.zip 4544 plain-text web browser
+count v1.0 sh count-1.0.jaj.zip 4476 counts up forever 

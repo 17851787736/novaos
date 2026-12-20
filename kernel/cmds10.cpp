@@ -22,6 +22,51 @@ namespace {
 void pad_to(char* line, unsigned width, const char* text, int cap) {
     for (unsigned i = kstd::strlen(text); i < width; ++i) kstd::append_str(line, " ", (size_t)cap);
 }
+
+/* case-insensitive substring test, used by `apj search` */
+bool has_text(const char* hay, const char* needle) {
+    if (!needle || !*needle) return true;
+    for (const char* h = hay; *h; ++h) {
+        const char* a = h;
+        const char* b = needle;
+        while (*a && *b && ((*a | 32) == (*b | 32))) { ++a; ++b; }
+        if (!*b) return true;
+    }
+    return false;
+}
+
+void append_num(char* dst, unsigned cap, uint32_t n) {
+    char d[12];
+    int k = 0;
+    if (n == 0) d[k++] = '0';
+    else {
+        char tmp[12];
+        int t = 0;
+        while (n > 0 && t < 11) { tmp[t++] = (char)('0' + n % 10); n /= 10; }
+        while (t > 0) d[k++] = tmp[--t];
+    }
+    d[k] = 0;
+    kstd::append_str(dst, d, cap);
+}
+
+void say_file_size(uint32_t n) {
+    char line[40];
+    line[0] = 0;
+    char d[12];
+    int k = 0;
+    if (n == 0) d[k++] = '0';
+    else {
+        char tmp[12];
+        int t = 0;
+        uint32_t v = n;
+        while (v > 0 && t < 11) { tmp[t++] = (char)('0' + v % 10); v /= 10; }
+        while (t > 0) d[k++] = tmp[--t];
+    }
+    d[k] = 0;
+    kstd::append_str(line, d, sizeof(line));
+    kstd::append_str(line, " B", sizeof(line));
+    say(line);
+}
 }  // namespace
 
 void cmd10_calc(int argc, char** argv) {
@@ -161,13 +206,14 @@ void cmd10_su(int argc, char** argv) {
 void cmd10_apj(int argc, char** argv) {
     if (!users.is_admin()) { say("apj: permission denied (admin only)"); return; }
     if (argc < 2) {
-        say("usage: apj list | apj install [v<ver>] <app> | apj update | apj updsys v<ver>");
-        say("       apj clean     empty /APJDO (the download cache)");
+        say("usage: apj list [installed] | apj search <text> | apj info <app>");
+        say("       apj install [v<ver>] <app> | apj remove <app>");
+        say("       apj update | apj updsys v<ver> | apj clean | apj local");
         return;
     }
 
     if (kstd::strcmp(argv[1], "version") == 0) {
-        say("apj 1.0 - NovaOS 1.0 package manager");
+        say("apj 1.1 - NovaOS package manager");
         say("     repo mirror: /repo (bundled) + /APJDO (downloads)");
         return;
     }
@@ -261,6 +307,140 @@ void cmd10_apj(int argc, char** argv) {
             }
         }
         say(line);
+        return;
+    }
+
+    if (kstd::strcmp(argv[1], "search") == 0) {
+        if (argc < 3) { say("usage: apj search <text>"); return; }
+        if (pkg.count() == 0) pkg.scan("/repo");
+        int hits = 0;
+        for (int i = 0; i < pkg.count(); ++i) {
+            const Pkg::Entry* e = pkg.at(i);
+            bool hit = has_text(e->name, argv[2]) || has_text(e->desc, argv[2]);
+            if (!hit) continue;
+            char line[88];
+            kstd::copy(line, "  ", sizeof(line));
+            kstd::append_str(line, e->name, sizeof(line));
+            pad_to(line, 12, e->name, sizeof(line));
+            kstd::append_str(line, e->version, sizeof(line));
+            pad_to(line, 10, e->version, sizeof(line));
+            kstd::append_str(line, e->kind, sizeof(line));
+            pad_to(line, 12, e->kind, sizeof(line));
+            kstd::append_str(line, e->desc[0] ? e->desc : "-", sizeof(line));
+            say(line);
+            ++hits;
+        }
+        if (hits == 0) {
+            char line[64];
+            kstd::copy(line, "apj: nothing matches \"", sizeof(line));
+            kstd::append_str(line, argv[2], sizeof(line));
+            kstd::append_str(line, "\"", sizeof(line));
+            say(line);
+        }
+        return;
+    }
+
+    if (kstd::strcmp(argv[1], "info") == 0) {
+        if (argc < 3) { say("usage: apj info <app>"); return; }
+        if (pkg.count() == 0) pkg.scan("/repo");
+        const Pkg::Entry* newest = nullptr;
+        char line[96];
+        for (int i = 0; i < pkg.count(); ++i) {
+            const Pkg::Entry* e = pkg.at(i);
+            if (kstd::strcmp(e->name, argv[2]) != 0) continue;
+            kstd::copy(line, "  ", sizeof(line));
+            kstd::append_str(line, e->version, sizeof(line));
+            pad_to(line, 10, e->version, sizeof(line));
+            kstd::append_str(line, e->kind, sizeof(line));
+            pad_to(line, 12, e->kind, sizeof(line));
+            kstd::append_str(line, e->file, sizeof(line));
+            pad_to(line, 26, e->file, sizeof(line));
+            kstd::append_str(line, e->installed ? "installed" : "available", sizeof(line));
+            say(line);
+            newest = e;
+        }
+        if (!newest) {
+            kstd::copy(line, "apj: no such app: ", sizeof(line));
+            kstd::append_str(line, argv[2], sizeof(line));
+            say(line);
+            return;
+        }
+        kstd::copy(line, "  desc: ", sizeof(line));
+        kstd::append_str(line, newest->desc[0] ? newest->desc : "-", sizeof(line));
+        say(line);
+        if (newest->size) {
+            kstd::copy(line, "  size: ", sizeof(line));
+            append_num(line, sizeof(line), newest->size);
+            kstd::append_str(line, " bytes", sizeof(line));
+            say(line);
+        }
+        return;
+    }
+
+    if (kstd::strcmp(argv[1], "remove") == 0) {
+        if (argc < 3) { say("usage: apj remove <app>"); return; }
+        char msg[80] = {};
+        char line[96];
+        kstd::copy(line, "apj: removing ", sizeof(line));
+        kstd::append_str(line, argv[2], sizeof(line));
+        say(line);
+        if (!pkg.remove(argv[2], msg, sizeof(msg))) { say(msg); return; }
+        kstd::copy(line, "apj: ", sizeof(line));
+        kstd::append_str(line, argv[2], sizeof(line));
+        kstd::append_str(line, " removed from /app", sizeof(line));
+        say(line);
+        return;
+    }
+
+    if (kstd::strcmp(argv[1], "installed") == 0) {
+        pkg.load_installed();
+        if (pkg.installed_count() == 0) { say("apj: nothing is installed yet"); return; }
+        say("  app        version   kind        path                         crc");
+        for (int i = 0; i < pkg.installed_count(); ++i) {
+            char line[110];
+            kstd::copy(line, "  ", sizeof(line));
+            kstd::append_str(line, pkg.installed_name(i), sizeof(line));
+            pad_to(line, 12, pkg.installed_name(i), sizeof(line));
+            kstd::append_str(line, pkg.installed_version(i), sizeof(line));
+            pad_to(line, 10, pkg.installed_version(i), sizeof(line));
+            kstd::append_str(line, pkg.installed_kind(i), sizeof(line));
+            pad_to(line, 12, pkg.installed_kind(i), sizeof(line));
+            kstd::append_str(line, pkg.installed_path(i), sizeof(line));
+            pad_to(line, 29, pkg.installed_path(i), sizeof(line));
+            kstd::append_str(line, pkg.installed_crc(i), sizeof(line));
+            say(line);
+        }
+        return;
+    }
+
+    if (kstd::strcmp(argv[1], "local") == 0) {
+        /* what is actually on the disk, which is not always what the registry
+         * claims: this is the command that shows a half-finished install */
+        static const char* dirs[2] = {"/app/sh", "/app/graphical"};
+        int total = 0;
+        for (int d = 0; d < 2; ++d) {
+            JafsStat st[24];
+            int n = 0;
+            char head[48];
+            kstd::copy(head, "", sizeof(head));
+            kstd::append_str(head, dirs[d], sizeof(head));
+            kstd::append_str(head, ":", sizeof(head));
+            say(head);
+            if (jafs.list_dir(dirs[d], st, 24, &n) && n > 0) {
+                for (int i = 0; i < n; ++i) {
+                    if (st[i].type == 2) continue;
+                    char line[96];
+                    kstd::copy(line, "  ", sizeof(line));
+                    kstd::append_str(line, st[i].name, sizeof(line));
+                    pad_to(line, 20, st[i].name, sizeof(line));
+                    say(line);
+                    ++total;
+                }
+            } else {
+                say("  (empty)");
+            }
+        }
+        say_num("  files on disk: ", total);
         return;
     }
 

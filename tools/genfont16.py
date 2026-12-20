@@ -28,7 +28,11 @@ RANGES = [
     (0xFF00, 0xFF65),   # full-width forms
     (0x2018, 0x201F),   # quotes
 ]
-EXTRA = {0x2014, 0x2026, 0x00B7, 0x00D7, 0x2192, 0x2190}
+# entities the html reader can decode, so they need glyphs even when no source
+# string contains them yet
+EXTRA = {0x2013, 0x2014, 0x2026, 0x00B7, 0x00D7, 0x00A9, 0x00AE,
+         0x2018, 0x2019, 0x201C, 0x201D, 0x2192, 0x2190,
+         0x25B4, 0x25B6, 0x25BA, 0x25CF, 0x25A0, 0x2605, 0x2713}
 
 
 def wanted(cp):
@@ -61,6 +65,7 @@ def collect():
                 cp = ord(ch)
                 if wanted(cp) and not (0xE000 <= cp <= 0xF8FF):
                     chars.add(cp)
+    chars |= EXTRA           # entities the reader decodes must have glyphs
     return sorted(chars)
 
 

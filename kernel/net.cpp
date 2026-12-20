@@ -577,6 +577,8 @@ int parse_content_length(const uint8_t* raw, int hend) {
 }
 
 /* One HTTP/1.0 exchange; body lands in `out`. Returns body length or -1. */
+bool g_keep_raw = false;
+
 int http_exchange(uint8_t* out, int max, const char* request) {
     uint32_t isn = g_snd_seq;
     g_snd_seq = isn + 1;
@@ -644,7 +646,7 @@ int http_exchange(uint8_t* out, int max, const char* request) {
                     if (g_raw[i] == '\r' && g_raw[i + 1] == '\n' && g_raw[i + 2] == '\r' &&
                         g_raw[i + 3] == '\n') { hend = i + 4; break; }
                 if (hend > 0) {
-                    if (!(g_raw[9] == '2')) return -1202;
+                    if (!g_keep_raw && !(g_raw[9] == '2')) return -1202;
                     want = parse_content_length(g_raw, hend);
                     if (want < 0) want = -2;            /* read until FIN */
                 }
@@ -672,6 +674,14 @@ int http_exchange(uint8_t* out, int max, const char* request) {
         if (g_raw[i] == '\r' && g_raw[i + 1] == '\n' && g_raw[i + 2] == '\r' &&
             g_raw[i + 3] == '\n') { hend = i + 4; break; }
     if (hend < 0) return -1201;
+    /* -I wants the status line and headers, so hand back the whole response */
+    if (g_keep_raw) {
+        int n = raw_len;
+        if (n > max) n = max;
+        if (n > 0) kstd::copy_bytes(out, g_raw, (size_t)n);
+        out[n] = 0;
+        return n;
+    }
     if (!(g_raw[9] == '2')) return -1202;
 
     int blen = raw_len - hend;
@@ -1031,7 +1041,7 @@ bool Net::resolve(const char* host, uint32_t* out_ip) {
     return false;
 }
 
-int Net::http_get(const char* url, uint8_t* out, int max, char* err, int errlen) {
+int Net::fetch(const char* url, uint8_t* out, int max, char* err, int errlen, bool raw) {
     if (!ready_ && !probe()) {
         kstd::copy(err, "no usable network card", (size_t)errlen);
         return -1;
@@ -1086,12 +1096,14 @@ int Net::http_get(const char* url, uint8_t* out, int max, char* err, int errlen)
 
     /* A single lossy exchange is not worth reporting: QEMU's slirp under TCG
      * drops the odd segment, so a failed GET is retried on a fresh port. */
+    g_keep_raw = raw;
     int rc = http_exchange(out, max, req);
     for (int retry = 0; retry < 2 && rc < 0; ++retry) {
         g_sport = (uint16_t)(40000 + ((g_sport + 137) & 0x3FF));
         g_snd_seq += 0x777;
         rc = http_exchange(out, max, req);
     }
+    g_keep_raw = false;
     if (rc < 0) {
         if (rc == -1202) kstd::copy(err, "server answered with a non-200 status", (size_t)errlen);
         else if (rc == -1200) kstd::copy(err, "server did not answer the SYN", (size_t)errlen);
@@ -1099,6 +1111,16 @@ int Net::http_get(const char* url, uint8_t* out, int max, char* err, int errlen)
         return -1;
     }
     return rc;
+}
+
+int Net::http_get(const char* url, uint8_t* out, int max, char* err, int errlen) {
+    return fetch(url, out, max, err, errlen, false);
+}
+
+/* Same request, but the whole response (status line + headers + body) comes
+ * back untouched so `curl -I` can print it. */
+int Net::http_head(const char* url, uint8_t* out, int max, char* err, int errlen) {
+    return fetch(url, out, max, err, errlen, true);
 }
 
 void Net::diagnose(char* out, int len) {

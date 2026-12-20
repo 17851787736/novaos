@@ -13,7 +13,7 @@ static void print_num(JajApi* api, uint32_t value) {
 
 int _start(JajApi* api) {
     api->puts("hello from a .jaj user program!\n");
-    api->puts("  running at ring 0, 32-bit, linked for 0x200008\n");
+    api->puts("  running at ring 0, 32-bit, linked for 0x400008\n");
     api->puts("  arguments: ");
     print_num(api, (uint32_t)api->argc);
     api->putc('\n');

@@ -46,6 +46,7 @@ public:
      * (NUL-terminated, at most `max` bytes).  Returns the body length, or
      * -1 with a short English reason in `err`. */
     int http_get(const char* url, uint8_t* out, int max, char* err, int errlen);
+    int http_head(const char* url, uint8_t* out, int max, char* err, int errlen);
 
     /* One-line diagnostic: TX completion, frames seen, ARP replies. */
     void diagnose(char* out, int len);
@@ -58,6 +59,7 @@ public:
     static void ip_str(uint32_t ip, char* out, int len);
 
 private:
+    int fetch(const char* url, uint8_t* out, int max, char* err, int errlen, bool raw);
     bool ready_ = false;
     bool configured_ = false;
     char status_[56] = "not probed";

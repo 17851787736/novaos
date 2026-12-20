@@ -21,6 +21,9 @@
 #include "assoc.hpp"
 #include "jaj.hpp"
 #include "users.hpp"
+#include "net.hpp"
+#include "idt.hpp"
+#include "html.hpp"
 
 namespace nova {
 
@@ -55,7 +58,7 @@ struct Rect {
     bool inside(int px, int py) const { return px >= x && py >= y && px < x + w && py < y + h; }
 };
 
-enum Kind { KFiles = 0, KTerm = 1, KViewer = 2, KCalc = 3, kWinCount = 4 };
+enum Kind { KFiles = 0, KTerm = 1, KViewer = 2, KCalc = 3, KBrowser = 4, kWinCount = 5 };
 
 struct Window {
     bool open = false;
@@ -67,7 +70,7 @@ struct Window {
 Window g_win[kWinCount];
 
 /* stacking order, bottom first; the top one owns the keyboard.  -1 = desktop */
-int g_z[kWinCount] = {KFiles, KTerm, KViewer, KCalc};
+int g_z[kWinCount] = {KFiles, KTerm, KViewer, KCalc, KBrowser};
 int g_focus = -1;
 
 /* ---- file manager: current directory and a cached listing ---- */
@@ -90,6 +93,25 @@ struct VLine { uint32_t off; uint16_t len; };
 VLine g_vline[kViewLines];
 int g_vline_n = 0;
 int g_vcols = 60;
+/* ---- browser (1.1): an HTTP response rendered as plain text ----
+ * No images, no CSS layout, no JavaScript: the response is turned into text
+ * by html_to_text() and hard-wrapped into rows.  That is enough to read a
+ * documentation page, and it is honest about what it cannot do. */
+const int kBrowseMax = 20 * 1024;
+const int kBrowseText = 14 * 1024;
+const int kBrowseLines = 260;
+const int kBrowseCols = 72;
+char g_burl[100] = "http://10.0.2.2:8000/";
+int g_burl_n = 24;
+char g_bbuf[kBrowseMax];
+char g_btxt[kBrowseText];
+int g_btxt_n = 0;
+struct BLine { uint32_t off; uint16_t len; };
+BLine g_bline[kBrowseLines];
+int g_bline_n = 0;
+char g_bstatus[72] = "回车加载地址，Esc 关闭";
+bool g_bloaded = false;
+
 bool g_exit = false;
 unsigned g_frames = 0;
 
@@ -112,7 +134,8 @@ bool g_calc_adv = false;
 bool g_calc_err = false;
 
 /* geometry of the desktop shortcuts, filled by layout() */
-Rect g_icon_files, g_icon_term, g_icon_calc, g_btn_files, g_btn_term, g_btn_calc, g_btn_exit, g_btn_power;
+Rect g_icon_files, g_icon_term, g_icon_calc, g_icon_browser;
+Rect g_btn_files, g_btn_term, g_btn_calc, g_btn_browser, g_btn_exit, g_btn_power;
 
 int g_w = 800, g_h = 600;
 const int kTopBar = 26;
@@ -179,6 +202,9 @@ Rect win_rect(int idx) {
 }
 
 void load_dir();
+void paint();
+void focus_win(int idx);
+uint32_t rtc_hour_min(int* out_min);
 void go_up();
 void open_entry(int i);
 void open_by_assoc(const char* path, const char* name, uint32_t size);
@@ -198,6 +224,14 @@ int stack_pos(int idx) {
 
 /* Give a window the keyboard and put it on top.  Raising changes pixels only
  * inside the raised window's own rectangle, so that is all we repaint. */
+void refocus_top() {
+    g_focus = -1;
+    for (int i = kWinCount - 1; i >= 0; --i) {
+        int idx = g_z[i];
+        if (g_win[idx].open) { focus_win(idx); return; }
+    }
+}
+
 void focus_win(int idx) {
     if (idx < 0 || idx >= kWinCount) return;
     if (g_focus != idx && g_focus >= 0 && g_win[g_focus].open) {
@@ -426,6 +460,26 @@ uint8_t cmos(uint8_t reg) {
     return hw::inb(0x71);
 }
 
+/* The clock is read from the CMOS once a second and cached.  paint() calls
+ * draw_topbar() for every damaged rectangle, so the old code hit the RTC a few
+ * hundred times a second - and rtc_hour_min() spins on the update-in-progress
+ * bit, which is not cheap on real hardware. */
+uint32_t g_clock_hh = 0;
+int g_clock_mm = 0;
+uint32_t g_clock_at = 0;
+bool g_clock_valid = false;
+
+void clock_tick() {
+    uint32_t now = uptime_ticks();
+    if (g_clock_valid && (uint32_t)(now - g_clock_at) < 100) return;   /* 1 s */
+    g_clock_at = now;
+    g_clock_valid = true;
+    int m = 0;
+    uint32_t h = rtc_hour_min(&m);
+    g_clock_hh = h > 23 ? h % 24 : h;
+    g_clock_mm = m > 59 ? 59 : (m < 0 ? 0 : m);
+}
+
 uint32_t rtc_hour_min(int* out_min) {
     uint8_t min, hour;
     do {
@@ -566,10 +620,9 @@ void draw_topbar() {
     gfx.draw_text(2, 0, "NovaOS 1.0", kText, kBar);
     put_utf8(14 * 8, 0, "桌面", kDim, kBar);
 
-    int min = 0;
-    uint32_t hour = rtc_hour_min(&min);
-    if (hour > 23) hour %= 24;
-    if (min > 59) min %= 60;
+    clock_tick();
+    uint32_t hour = g_clock_hh;
+    int min = g_clock_mm;
     char t[8];
     t[0] = (char)('0' + (int)(hour / 10) % 10);
     t[1] = (char)('0' + (int)hour % 10);
@@ -595,6 +648,7 @@ void draw_taskbar() {
     g_btn_files = Rect{6, y + 4, 96, 22};
     g_btn_term = Rect{108, y + 4, 96, 22};
     g_btn_calc = Rect{210, y + 4, 76, 22};
+    g_btn_browser = Rect{292, y + 4, 76, 22};
     uint32_t bf = (g_focus == KFiles) ? 0x1B4159 : kBtn;
     uint32_t bt = (g_focus == KTerm) ? 0x1B4159 : kBtn;
     uint32_t bc = (g_focus == KCalc) ? 0x1B4159 : kBtn;
@@ -604,6 +658,9 @@ void draw_taskbar() {
     put_utf8(g_btn_term.x + 26, g_btn_term.y + 3, "终端", kText, (g_focus == KTerm) ? 0x1B4159 : kBtn);
     gfx.fill_rect(g_btn_calc.x, g_btn_calc.y, g_btn_calc.w, g_btn_calc.h, bc);
     put_utf8(g_btn_calc.x + 14, g_btn_calc.y + 3, "计算器", kText, bc);
+    uint32_t bb = (g_focus == KBrowser) ? 0x1B4159 : kBtn;
+    gfx.fill_rect(g_btn_browser.x, g_btn_browser.y, g_btn_browser.w, g_btn_browser.h, bb);
+    put_utf8(g_btn_browser.x + 14, g_btn_browser.y + 3, "浏览器", kText, bb);
     put_utf8(g_w - 200, y + 7, "单击快捷方式打开", kDim, kBar);
 }
 
@@ -626,6 +683,14 @@ void draw_icon(const Rect& r, int kind, const char* label) {
         gfx.fill_rect(bx, by + 8, 16, 6, 0x39E1C2);
         gfx.fill_rect(bx + 8, by + 20, r.w - 40, 10, 0xE8F4FF);
         gfx.fill_rect(bx + 20, by + 24, r.w - 48, 10, 0x9FE0FF);
+    } else if (kind == KBrowser) {
+        /* a page: title bar strip, then a few lines of "text" */
+        int bx = r.x + 10, by = r.y + 12;
+        gfx.fill_rect(bx, by, r.w - 20, r.h - 24, 0x102A3C);
+        gfx.frame_rect(bx, by, r.w - 20, r.h - 24, kAccent);
+        gfx.fill_rect(bx + 2, by + 2, r.w - 24, 7, 0x1D4A63);
+        for (int row = 0; row < 3; ++row)
+            gfx.fill_rect(bx + 5, by + 13 + row * 6, r.w - 32 - row * 6, 2, 0x9FE0FF);
     } else {
         int bx = r.x + 10, by = r.y + 12;
         gfx.fill_rect(bx, by, r.w - 20, r.h - 24, 0x102A3C);
@@ -842,6 +907,102 @@ bool calc_key_input(int k) {
     return false;
 }
 
+/* Hard-wrap the plain text into rows of kBrowseCols characters.  UTF-8
+ * sequences are kept whole, so a Chinese title never gets a half glyph. */
+void browse_wrap() {
+    g_bline_n = 0;
+    uint32_t i = 0, start = 0;
+    int col = 0;
+    int n = g_btxt_n;
+    while ((int)i < n && g_bline_n < kBrowseLines) {
+        unsigned char c = (unsigned char)g_btxt[i];
+        if (c == '\n') {
+            g_bline[g_bline_n].off = start;
+            g_bline[g_bline_n].len = (uint16_t)(i - start);
+            ++g_bline_n;
+            ++i;
+            start = i;
+            col = 0;
+            continue;
+        }
+        int cl = c < 0x80 ? 1 : (c < 0xE0 ? 2 : (c < 0xF0 ? 3 : 4));
+        if ((int)i + cl > n) cl = 1;
+        if (col + 1 > kBrowseCols) {
+            g_bline[g_bline_n].off = start;
+            g_bline[g_bline_n].len = (uint16_t)(i - start);
+            ++g_bline_n;
+            start = i;
+            col = 0;
+            continue;                     /* re-test this same character */
+        }
+        i += (uint32_t)cl;
+        ++col;
+    }
+    if (g_bline_n < kBrowseLines && (int)start < n) {
+        g_bline[g_bline_n].off = start;
+        g_bline[g_bline_n].len = (uint16_t)(n - start);
+        ++g_bline_n;
+    }
+}
+
+/* Fetch `url` and load it into the window.  Blocking: the desktop is frozen
+ * for the length of the exchange, which is what a single-threaded kernel can
+ * offer, and the status line says so while it happens. */
+void browse_load(const char* url) {
+    if (!url || !*url) return;
+    kstd::copy(g_burl, url, sizeof(g_burl));
+    g_burl_n = (int)kstd::strlen(g_burl);
+    kstd::copy(g_bstatus, "\xE5\x8A\xA0\xE8\xBD\xBD\xE4\xB8\xAD ...", sizeof(g_bstatus));
+    damage(win_rect(KBrowser));
+
+    char err[48] = {};
+    int n = net.http_get(url, (uint8_t*)g_bbuf, kBrowseMax - 1, err, sizeof(err));
+    if (n < 0) {
+        kstd::copy(g_bstatus, "\xE5\xA4\xB1\xE8\xB4\xA5\xEF\xBC\x9A", sizeof(g_bstatus));
+        kstd::append_str(g_bstatus, err, sizeof(g_bstatus));
+        g_btxt_n = 0;
+        g_bline_n = 0;
+        return;
+    }
+    g_bbuf[n] = 0;
+    g_btxt_n = html_to_text(g_bbuf, n, g_btxt, kBrowseText);
+    browse_wrap();
+    g_bloaded = true;
+
+    char num[12];
+    int k = u2s(num, (uint32_t)n);
+    num[k] = 0;
+    kstd::copy(g_bstatus, "\xE5\xB7\xB2\xE5\x8A\xA0\xE8\xBD\xBD ", sizeof(g_bstatus));
+    kstd::append_str(g_bstatus, num, sizeof(g_bstatus));
+    kstd::append_str(g_bstatus, " B / ", sizeof(g_bstatus));
+    k = u2s(num, (uint32_t)g_bline_n);
+    num[k] = 0;
+    kstd::append_str(g_bstatus, num, sizeof(g_bstatus));
+    kstd::append_str(g_bstatus, " \xE8\xA1\x8C", sizeof(g_bstatus));
+}
+
+bool browse_key(int k) {
+    Window& w = g_win[KBrowser];
+    int rows = (w.r.h - 76) / 16;
+    if (rows < 1) rows = 1;
+    if (k == '\n') { browse_load(g_burl); damage(win_rect(KBrowser)); return true; }
+    if (k == '\b') { if (g_burl_n > 0) { g_burl[--g_burl_n] = 0; } return true; }
+    if (k == KeyUp) { if (w.top > 0) --w.top; return true; }
+    if (k == KeyDown) { ++w.top; return true; }
+    if (k == KeyPageUp) { w.top -= rows; if (w.top < 0) w.top = 0; return true; }
+    if (k == KeyPageDown) { w.top += rows; return true; }
+    if (k == KeyHome) { w.top = 0; return true; }
+    if (k == KeyEnd) { w.top = g_bline_n; return true; }
+    if (k >= 32 && k < 127) {
+        if (g_burl_n < (int)sizeof(g_burl) - 1) {
+            g_burl[g_burl_n++] = (char)k;
+            g_burl[g_burl_n] = 0;
+        }
+        return true;
+    }
+    return false;
+}
+
 void draw_window(int idx) {
     Window& w = g_win[idx];
     if (!w.open) return;
@@ -855,7 +1016,8 @@ void draw_window(int idx) {
 
     const char* title = idx == KFiles ? "文件管理器"
                       : idx == KTerm ? "终端"
-                      : idx == KCalc ? "计算器" : "文件查看器";
+                      : idx == KCalc ? "计算器"
+                      : idx == KBrowser ? "浏览器" : "文件查看器";
     put_utf8(r.x + 8, r.y, title, active ? kText : kDim, tb);
     /* close button */
     gfx.fill_rect(r.x + r.w - 16, r.y, 16, 16, kClose);
@@ -945,6 +1107,44 @@ void draw_window(int idx) {
         kstd::append_str(st, sz, sizeof(st));
         kstd::append_str(st, "    上下翻页   Esc 关闭", sizeof(st));
         put_utf8(cx, r.y + r.h - 20, st, kDim, kWinBody);
+    } else if (idx == KBrowser) {
+        /* address bar */
+        gfx.fill_rect(cx - 4, cy + 2, r.w - 12, 18, 0x081A26);
+        gfx.frame_rect(cx - 4, cy + 2, r.w - 12, 18, 0x1D4A63);
+        put_utf8(cx, cy + 2, g_burl, kAccent, 0x081A26);
+        if (active) {
+            int px = cx + 8 * g_burl_n;
+            if (px > r.x + r.w - 14) px = r.x + r.w - 14;
+            gfx.fill_rect(px, cy + 5, 6, 12, kAccent);
+        }
+        cy += 24;
+
+        int rows = (r.y + r.h - 26 - cy) / 16;
+        if (rows < 1) rows = 1;
+        int max_top = g_bline_n - rows;
+        if (max_top < 0) max_top = 0;
+        if (w.top > max_top) w.top = max_top;
+        if (w.top < 0) w.top = 0;
+
+        char tmp[300];
+        int drew = 0;
+        for (int i = 0; i < rows; ++i) {
+            int ln = w.top + i;
+            if (ln >= g_bline_n) break;
+            const BLine& l = g_bline[ln];
+            int len = l.len;
+            if (len > (int)sizeof(tmp) - 1) len = (int)sizeof(tmp) - 1;
+            for (int j = 0; j < len; ++j) tmp[j] = g_btxt[l.off + (uint32_t)j];
+            tmp[len] = 0;
+            put_utf8(cx, cy, tmp, kText, kWinBody);
+            cy += 16;
+            ++drew;
+        }
+        if (drew == 0)
+            put_utf8(cx, cy, "（回车加载地址栏里的网址）", kDim, kWinBody);
+
+        gfx.fill_rect(cx, r.y + r.h - 22, r.w - 16, 1, 0x2C5E7C);
+        put_utf8(cx, r.y + r.h - 20, g_bstatus, kDim, kWinBody);
     } else {
         cy += 4;
         for (int i = 0; i < g_term_n; ++i) {
@@ -967,6 +1167,7 @@ void paint_region() {
     draw_icon(g_icon_files, KFiles, "文件管理器");
     draw_icon(g_icon_term, KTerm, "终端");
     draw_icon(g_icon_calc, KCalc, "计算器");
+    draw_icon(g_icon_browser, KBrowser, "浏览器");
     for (int i = 0; i < kWinCount; ++i) draw_window(g_z[i]);
     draw_topbar();
     draw_taskbar();
@@ -1120,6 +1321,24 @@ void run_line() {
         }
     }
     if (cmd[0] == 0) return;
+    {
+        /* an installed package, called by its bare name */
+        char* words[16];
+        int n = split_words(cmd, words, 15);
+        if (n > 0) {
+            char err[48] = {};
+            jaj_set_output(jaj_sink_putc, jaj_sink_clear);
+            int code = run_app(words[0], n, words, err, sizeof(err));
+            jaj_set_output(nullptr, nullptr);
+            jaj_sink_flush();
+            if (code != -2) {
+                if (code < 0) term_echo(err);
+                else term_echo("[program exited]");
+                damage_all();
+                return;
+            }
+        }
+    }
     char msg[80];
     kstd::copy(msg, "  未知命令：", sizeof(msg));
     kstd::append_str(msg, cmd, sizeof(msg));
@@ -1180,16 +1399,27 @@ bool viewer_key(int k) {
 bool key(int k) {
     if (k == KeyEsc) {
         if (g_focus >= 0 && g_win[g_focus].open) {
-            damage(win_rect(g_focus));
-            g_win[g_focus].open = false;
-            g_focus = -1;
+            int idx = g_focus;
+            damage(win_rect(idx));
+            g_win[idx].open = false;
+            /* hand the keyboard to whatever is still open: leaving it on -1
+             * made the desktop look frozen after closing a window with Esc */
+            refocus_top();
             return true;
         }
         g_exit = true;
         return false;
     }
+    /* F1..F5 open the four built-in windows plus the browser */
+    if (k >= KeyF1 && k <= KeyF1 + 4) {
+        int idx = k - KeyF1;
+        if (idx == KBrowser) open_browser(nullptr);
+        else { open_win(idx); damage(win_rect(idx)); }
+        return true;
+    }
     if (g_focus == KFiles) return files_key(k);
     if (g_focus == KViewer) return viewer_key(k);
+    if (g_focus == KBrowser) return browse_key(k);
     if (g_focus == KCalc) return calc_key_input(k);
     if (g_focus == KTerm) return term_key(k);
     return false;
@@ -1206,6 +1436,7 @@ void open_win(int idx) {
     if (idx == KFiles) g_win[idx].r = Rect{140, 80, 344, 264};
     else if (idx == KTerm) g_win[idx].r = Rect{216, 160, 464, 304};
     else if (idx == KCalc) g_win[idx].r = Rect{470, 110, 268, 380};
+    else if (idx == KBrowser) g_win[idx].r = Rect{120, 56, 620, 424};
     else g_win[idx].r = Rect{120, 96, 560, 368};
     g_win[idx].r.y &= ~15;
     if (idx == KFiles) { load_dir(); g_win[idx].sel = 0; g_win[idx].top = 0; }
@@ -1242,7 +1473,7 @@ bool click(int px, int py) {
         if (!close_button(idx, px, py)) continue;
         damage(win_rect(idx));
         g_win[idx].open = false;
-        if (g_focus == idx) g_focus = -1;
+        if (g_focus == idx) refocus_top();
         damage(win_rect(idx));
         return true;
     }
@@ -1273,6 +1504,7 @@ bool click(int px, int py) {
     if (g_icon_files.inside(px, py) || g_btn_files.inside(px, py)) { open_win(KFiles); return true; }
     if (g_icon_term.inside(px, py) || g_btn_term.inside(px, py)) { open_win(KTerm); return true; }
     if (g_icon_calc.inside(px, py) || g_btn_calc.inside(px, py)) { open_win(KCalc); return true; }
+    if (g_icon_browser.inside(px, py) || g_btn_browser.inside(px, py)) { open_browser(nullptr); return true; }
     /* clicking the wallpaper drops the focus */
     if (g_focus >= 0) {
         if (g_win[g_focus].open) damage(Rect{g_win[g_focus].r.x, g_win[g_focus].r.y, g_win[g_focus].r.w, 20});
@@ -1305,8 +1537,9 @@ void layout() {
     g_icon_files = Rect{48, 70, s, s};
     g_icon_term = Rect{48 + s + 40, 70, s, s};
     g_icon_calc = Rect{48 + (s + 40) * 2, 70, s, s};
+    g_icon_browser = Rect{48 + (s + 40) * 3, 70, s, s};
     for (int i = 0; i < kWinCount; ++i) { g_win[i].open = false; g_win[i].sel = 0; g_win[i].top = 0; }
-    g_z[0] = KFiles; g_z[1] = KTerm; g_z[2] = KViewer; g_z[3] = KCalc;
+    g_z[0] = KFiles; g_z[1] = KTerm; g_z[2] = KViewer; g_z[3] = KCalc; g_z[4] = KBrowser;
     g_focus = -1;
     g_dragging = false;
     g_drag_win = -1;
@@ -1325,6 +1558,24 @@ void layout() {
 }  // namespace
 
 bool running() { return gfx.active(); }
+
+/* The browser is an apj package: without /app/graphical/BROWSER.JAJ the
+ * shortcut explains where to get it instead of pretending it exists. */
+bool open_browser(const char* url) {
+    if (!gfx.active()) return false;
+    bool installed = jafs.mounted() && jafs.find("/app/graphical/BROWSER.JAJ") >= 0;
+    if (!installed) {
+        open_win(KTerm);
+        append_line("浏览器还没有安装：先执行  apj install browser");
+        damage_all();
+        return false;
+    }
+    open_win(KBrowser);
+    if (url && *url) browse_load(url);
+    else if (!g_bloaded) browse_load(g_burl);
+    damage(win_rect(KBrowser));
+    return true;
+}
 unsigned frames() { return g_frames; }
 
 void term_say(const char* line) { append_line(line); }
@@ -1346,7 +1597,8 @@ bool run(int open_mask) {
     draw_all();
     bool prev_left = mouse.state().left;
     int last_min = -1;
-    Rect clock = Rect{(g_w - 50) / 8 * 8 - 8, 0, 64, 16};
+    /* exactly the five glyph cells "hh:mm", not the power button next to them */
+    Rect clock = Rect{(g_w - 50) / 8 * 8, 0, 5 * 8 + 8, 16};
     for (;;) {
         mouse.poll();
         bool dirty = false;
@@ -1364,12 +1616,15 @@ bool run(int open_mask) {
         if (!left && prev_left) { g_dragging = false; g_drag_win = -1; }
         prev_left = left;
 
-        /* only the clock glyph cells are repainted, once a minute */
-        int now_min = 0;
-        uint32_t hh = rtc_hour_min(&now_min);
-        if (hh > 23) hh %= 24;
-        int stamp = (int)(hh * 60 + (now_min > 59 ? 59 : now_min));
-        if (stamp != last_min) { last_min = stamp; damage(clock); dirty = true; }
+        /* only the clock glyph cells are repainted, and only when the minute
+         * really changed - the RTC itself is polled at most once a second */
+        clock_tick();
+        int stamp = (int)(g_clock_hh * 60 + g_clock_mm);
+        if (stamp != last_min) {
+            last_min = stamp;
+            damage(clock);
+            dirty = true;
+        }
 
         if (g_exit) break;
         if (dirty) paint();

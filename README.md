@@ -15,7 +15,32 @@
 （admin / user / guest），只有 admin 能用 `apj`，来宾和普通用户会被 `apj: permission denied (admin only)` 挡住。
 系统目录新开 `/system/app/` 专门放第三方 app，`/app/sh/` 放命令行程序、`/app/graphical/` 放图形程序。
 
-**下一版（1.1，开发中）做的是网卡**：现在不只有 virtio-net，还认 Intel 82540EM（`e1000`，
+**1.1 第二轮（软件库，开发中）做的是装软件这件事本身**：
+
+- `apj` 变成能查、能装、能卸的东西：`apj search <关键词>`、`apj info <app>`（各版本、大小、装没装）、
+  `apj installed`（名字/版本/类型/落盘路径/CRC32）、`apj local`（磁盘上真实有什么，和登记表对不上的半截安装一眼能看出来）、
+  `apj remove <app>`（删文件 + 注销登记）。
+- 每个包解压前先校验 `manifest.txt`：`name`/`version`/`kind` 必须和索引写的一致，`kind` 只能是 `sh` 或 `graphical`，
+  `entry` 必须是 `.JAJ`。对不上就拒绝安装，不再「下错包也照装」。
+- `/system/app/installed.txt` 从三列变成五列（`name/version/kind/path/crc32`），旧的只有三列的行照样能读。
+- **`curl` 是一个普通的软件包**，装在 `/app/sh/CURL.JAJ`：`curl <url>`、`-i`（带头）、`-I`（只要头）、
+  `-o <文件>`、`-v`。它跑在 `.jaj` 沙箱里，靠这轮新加的 5 个内核调用上网（`http_get` / `http_head` / `file_write` / `file_read` / `net_up`）。
+- **`browser` 是第一个图形软件包**（`/app/graphical/BROWSER.JAJ`）。桌面第 4 个图标和 `F5` 都会检查它装没装，
+  没装就提示 `apj install browser`。窗口本身由内核画：地址栏 + 正文 + 状态行，纯文字渲染
+  （HTML 标签丢掉、`<br>/<p>/<div>/<li>` 变成换行、`&mdash;` 之类实体解码、`<script>/<style>` 整段跳过），
+  不加载图片、不执行 JavaScript。翻页用 ↑↓/PgUp/PgDn，回车重新加载，地址栏可以直接改。
+
+![browser](docs/screenshot-11-browser.png)
+
+![browser scrolled](docs/screenshot-11-browser-scroll.png)
+
+- 修掉三个「小东西」：**`.jaj` 程序原来被加载到 `0x200000`，那正好是 `kernel.bss` 的起点**——
+  每跑一个用户程序都在覆盖内核自己的清零区，小程序碰巧落在没人用的缓冲里所以看着正常，这是最坏的一种 bug；
+  现在加载地址挪到 `0x400000`。**时钟每秒读几百次 CMOS**（`paint()` 每重绘一块都调 `draw_topbar()`，
+  而 `rtc_hour_min()` 会自旋等 RTC 的「更新中」位），改成每秒缓存一次、只有分钟真的变了才重绘那 5 个字符格。
+  **关掉窗口后键盘就没了**（`Esc` 或点 × 之后焦点停在 -1），改成自动交给还开着的、最上面那个窗口。
+
+**上一轮（1.1 网卡）**：现在不只有 virtio-net，还认 Intel 82540EM（`e1000`，
 QEMU `-device e1000`、VMware/VirtualBox 都用它）；地址不再写死成 `10.0.2.15`，
 `net up` 走 DHCP 拿 IP/掩码/网关/DNS/租期，`net static` 手工配，`net dns <host>` 真的去查 A 记录，
 `net get http://域名/路径` 能按名字上网。顺手修掉一个从 1.0 就在的隐蔽 bug：

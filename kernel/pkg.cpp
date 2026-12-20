@@ -5,6 +5,9 @@
  * scan() at a downloaded index), packages are real ZIP archives written with
  * the STORE method, and the system updater is a directory overlay.
  */
+/* manifest.txt is a fixed set of key=value lines */
+#define NOVA_MF_MAX 8
+
 #include "pkg.hpp"
 #include "jafs.hpp"
 #include "kstd.hpp"
@@ -241,6 +244,17 @@ bool Pkg::scan(const char* repo) {
                     f[nf++] = p + 1;
                 }
             }
+            /* column 5 is the size; anything after it is the description */
+            char* desc = nullptr;
+            if (nf >= 5) {
+                char* q = f[4];
+                while (*q && *q != ' ' && *q != '\t') ++q;
+                if (*q) {
+                    *q = 0;
+                    desc = q + 1;
+                    while (*desc == ' ' || *desc == '\t') ++desc;
+                }
+            }
             if (nf >= 4) {
                 Entry& e = e_[n_];
                 kstd::fill_bytes(&e, 0, sizeof(e));
@@ -249,6 +263,7 @@ bool Pkg::scan(const char* repo) {
                 kstd::copy(e.kind, f[2], sizeof(e.kind));
                 kstd::copy(e.file, f[3], sizeof(e.file));
                 e.size = nf >= 5 ? kstd::parse_u32(f[4]) : 0;
+                if (desc && *desc) kstd::copy(e.desc, desc, sizeof(e.desc));
                 ++n_;
                 lines_ += nf >= 5 ? 2 : 1;
             }
@@ -280,20 +295,23 @@ bool Pkg::load_installed() {
         bool more = (*end == '\n');
         if (more) *end = 0;
         char* p = line;
-        /* name<TAB>version<TAB>kind */
-        char* parts[3] = {p, nullptr, nullptr};
+        /* name<TAB>version<TAB>kind<TAB>path<TAB>crc  (path/crc optional) */
+        char* parts[5] = {p, nullptr, nullptr, nullptr, nullptr};
         int np = 1;
-        for (; *p && np < 3; ++p) {
+        for (; *p && np < 5; ++p) {
             if (*p == ' ' || *p == '\t' || *p == ':') {
                 *p = 0;
                 parts[np++] = p + 1;
             }
         }
-        if (parts[0] && parts[0][0] && np == 3) {
+        if (parts[0] && parts[0][0] && np >= 3) {
             Installed& in = inst_[n_installed_];
+            kstd::fill_bytes(&in, 0, sizeof(in));
             kstd::copy(in.name, parts[0], sizeof(in.name));
             kstd::copy(in.version, parts[1], sizeof(in.version));
             kstd::copy(in.kind, parts[2], sizeof(in.kind));
+            if (np >= 4) kstd::copy(in.path, parts[3], sizeof(in.path));
+            if (np >= 5) kstd::copy(in.crc, parts[4], sizeof(in.crc));
             ++n_installed_;
             for (int i = 0; i < n_; ++i)
                 if (kstd::strcmp(e_[i].name, parts[0]) == 0 &&
@@ -307,7 +325,7 @@ bool Pkg::load_installed() {
 }
 
 bool Pkg::register_install(const char* name, const char* version, const char* kind,
-                           char* msg, int errlen) {
+                           const char* path, const char* crc, char* msg, int errlen) {
     /* rewrite the table: one line per installed package, newest wins */
     char out[512];
     kstd::copy(out, "", sizeof(out));
@@ -322,6 +340,10 @@ bool Pkg::register_install(const char* name, const char* version, const char* ki
         kstd::append_str(out, inst_[i].version, sizeof(out));
         kstd::append_str(out, "\t", sizeof(out));
         kstd::append_str(out, inst_[i].kind, sizeof(out));
+        kstd::append_str(out, "\t", sizeof(out));
+        kstd::append_str(out, inst_[i].path, sizeof(out));
+        kstd::append_str(out, "\t", sizeof(out));
+        kstd::append_str(out, inst_[i].crc, sizeof(out));
         kstd::append_str(out, "\n", sizeof(out));
     }
     kstd::append_str(out, name, sizeof(out));
@@ -329,6 +351,10 @@ bool Pkg::register_install(const char* name, const char* version, const char* ki
     kstd::append_str(out, version, sizeof(out));
     kstd::append_str(out, "\t", sizeof(out));
     kstd::append_str(out, kind, sizeof(out));
+    kstd::append_str(out, "\t", sizeof(out));
+    kstd::append_str(out, path ? path : "", sizeof(out));
+    kstd::append_str(out, "\t", sizeof(out));
+    kstd::append_str(out, crc ? crc : "", sizeof(out));
     kstd::append_str(out, "\n", sizeof(out));
     (void)replaced;
     if (!jafs.write_file("/system/app/installed.txt", (const uint8_t*)out,
@@ -337,6 +363,157 @@ bool Pkg::register_install(const char* name, const char* version, const char* ki
         return false;
     }
     return load_installed();
+}
+
+/* "0A1B2C3D" - the zip crc32 kept in the registry so `apj local` can say
+ * whether the file on disk is still the one that was installed. */
+static void crc_hex(uint32_t v, char* out) {
+    static const char* d = "0123456789ABCDEF";
+    for (int i = 0; i < 8; ++i) out[7 - i] = d[(v >> (i * 4)) & 0xF];
+    out[8] = 0;
+}
+
+/* Reads manifest.txt out of `zip_path` and checks it really describes the
+ * package the index promised.  A mismatched archive is refused instead of
+ * being unpacked, which is the whole point of having a manifest. */
+bool Pkg::check_manifest(const char* zip_path, const char* want_name,
+                         const char* want_version, const char* want_kind,
+                         char* msg, int errlen) {
+    uint32_t size = 0;
+    if (!jafs.read_file(zip_path, g_zip, kBufMax, &size)) {
+        kstd::copy(msg, "cannot read archive", errlen);
+        return false;
+    }
+    long eocd = find_eocd(g_zip, size);
+    if (eocd < 0) { kstd::copy(msg, "not a zip archive", errlen); return false; }
+    uint32_t cd_off = kstd::read_u32(g_zip + eocd + 16);
+    uint32_t entries = u16(g_zip + eocd + 10);
+    if (cd_off >= size) { kstd::copy(msg, "bad central directory", errlen); return false; }
+
+    /* the manifest is small: copy it out and parse it as text */
+    char text[400];
+    int text_len = 0;
+    uint32_t p = cd_off;
+    for (uint32_t i = 0; i < entries; ++i) {
+        if (p + 46 > size || kstd::read_u32(g_zip + p) != kZipCd) break;
+        uint32_t method = u16(g_zip + p + 10);
+        uint32_t comp = kstd::read_u32(g_zip + p + 20);
+        uint32_t nlen = u16(g_zip + p + 28);
+        uint32_t elen = u16(g_zip + p + 30);
+        uint32_t clen = u16(g_zip + p + 32);
+        uint32_t local = kstd::read_u32(g_zip + p + 42);
+        char nm[32];
+        int nb = (int)(nlen < 31 ? nlen : 31);
+        for (int k = 0; k < nb; ++k) nm[k] = (char)g_zip[p + 46 + k];
+        nm[nb] = 0;
+        if (kstd::strcmp(nm, "manifest.txt") == 0) {
+            if (method != 0 || local + 30 > size) { kstd::copy(msg, "bad manifest", errlen); return false; }
+            uint32_t lnlen = u16(g_zip + local + 26);
+            uint32_t lelen = u16(g_zip + local + 28);
+            uint32_t data = local + 30 + lnlen + lelen;
+            if (data + comp > size || comp >= sizeof(text)) { kstd::copy(msg, "bad manifest", errlen); return false; }
+            kstd::copy_bytes(text, g_zip + data, comp);
+            text_len = (int)comp;
+            break;
+        }
+        p += 46 + nlen + elen + clen;
+    }
+    if (text_len == 0) { kstd::copy(msg, "archive has no manifest.txt", errlen); return false; }
+    text[text_len] = 0;
+
+    char got[NOVA_MF_MAX][32];
+    char* val[NOVA_MF_MAX];
+    int nf = 0;
+    char* line = text;
+    while (*line && nf < NOVA_MF_MAX) {
+        char* end = line;
+        while (*end && *end != '\n') ++end;
+        bool more = (*end == '\n');
+        if (more) *end = 0;
+        char* q = line;
+        while (*q == ' ' || *q == '\t') ++q;
+        if (*q && *q != '#') {
+            char* eq = q;
+            while (*eq && *eq != '=') ++eq;
+            if (*eq == '=') {
+                *eq = 0;
+                char* v = eq + 1;
+                while (*v == ' ' || *v == '\t') ++v;
+                int n = 0;
+                while (q[n] && n < 31) { got[nf][n] = q[n]; ++n; }
+                got[nf][n] = 0;
+                val[nf] = v;
+                ++nf;
+            }
+        }
+        if (!more) break;
+        line = end + 1;
+    }
+
+    auto mf = [&](const char* key) -> const char* {
+        for (int i = 0; i < nf; ++i)
+            if (kstd::strcmp(got[i], key) == 0) return val[i];
+        return nullptr;
+    };
+    const char* mn = mf("name");
+    const char* mv = mf("version");
+    const char* mk = mf("kind");
+    const char* me = mf("entry");
+    if (!mn || !mv || !mk || !me) { kstd::copy(msg, "manifest is missing name/version/kind/entry", errlen); return false; }
+    if (kstd::strcmp(mn, want_name) != 0) { kstd::copy(msg, "manifest name does not match the index", errlen); return false; }
+    if (kstd::strcmp(mk, want_kind) != 0) { kstd::copy(msg, "manifest kind does not match the index", errlen); return false; }
+    /* v1.0 and 1.0 are the same version */
+    const char* a = mv; if (*a == 'v' || *a == 'V') ++a;
+    const char* b = want_version; if (*b == 'v' || *b == 'V') ++b;
+    if (kstd::strcmp(a, b) != 0) { kstd::copy(msg, "manifest version does not match the index", errlen); return false; }
+    if (!(kstd::strcmp(mk, "sh") == 0 || kstd::strcmp(mk, "graphical") == 0)) {
+        kstd::copy(msg, "manifest kind must be sh or graphical", errlen);
+        return false;
+    }
+    int el = (int)kstd::strlen(me);
+    if (el < 5 || !(me[el - 4] == '.' &&
+                    (me[el - 3] | 32) == 'j' && (me[el - 2] | 32) == 'a' && (me[el - 1] | 32) == 'j')) {
+        kstd::copy(msg, "manifest entry must be a .JAJ file", errlen);
+        return false;
+    }
+    return true;
+}
+
+bool Pkg::remove(const char* name, char* msg, int errlen) {
+    load_installed();
+    int idx = -1;
+    for (int i = 0; i < n_installed_; ++i)
+        if (kstd::strcmp(inst_[i].name, name) == 0) { idx = i; break; }
+    if (idx < 0) {
+        kstd::copy(msg, "not installed: ", errlen);
+        kstd::append_str(msg, name, errlen);
+        return false;
+    }
+    /* the file may already be gone; the registry is what matters */
+    if (inst_[idx].path[0]) jafs.remove(inst_[idx].path);
+
+    char out[512];
+    kstd::copy(out, "", sizeof(out));
+    for (int i = 0; i < n_installed_; ++i) {
+        if (i == idx) continue;
+        kstd::append_str(out, inst_[i].name, sizeof(out));
+        kstd::append_str(out, "\t", sizeof(out));
+        kstd::append_str(out, inst_[i].version, sizeof(out));
+        kstd::append_str(out, "\t", sizeof(out));
+        kstd::append_str(out, inst_[i].kind, sizeof(out));
+        kstd::append_str(out, "\t", sizeof(out));
+        kstd::append_str(out, inst_[i].path, sizeof(out));
+        kstd::append_str(out, "\t", sizeof(out));
+        kstd::append_str(out, inst_[i].crc, sizeof(out));
+        kstd::append_str(out, "\n", sizeof(out));
+    }
+    if (!jafs.write_file("/system/app/installed.txt", (const uint8_t*)out,
+                         (uint32_t)kstd::strlen(out))) {
+        kstd::copy(msg, "cannot write installed.txt", errlen);
+        return false;
+    }
+    load_installed();
+    return true;
 }
 
 bool Pkg::extract(const char* zip_path, const char* target_dir, const char* ver_filter,
@@ -402,6 +579,8 @@ bool Pkg::extract(const char* zip_path, const char* target_dir, const char* ver_
             if (dest[kstd::strlen(dest) - 1] != '/') kstd::append_str(dest, "/", sizeof(dest));
             kstd::append_str(dest, base, sizeof(dest));
             if (kstd::strlen(dest) > 60) { kstd::copy(msg, "path too long", errlen); return false; }
+            kstd::copy(last_entry_, base, sizeof(last_entry_));
+            last_crc_ = kstd::read_u32(g_zip + p + 16);   /* crc32 from the directory */
             if (!jafs.write_file(dest, g_zip + data, comp)) {
                 kstd::copy(msg, "cannot write ", errlen);
                 kstd::append_str(msg, dest, errlen);
@@ -485,10 +664,24 @@ bool Pkg::install(const char* name, const char* version, char* msg, int errlen) 
         if (!download_file(e.file, zpath, sizeof(zpath), msg, errlen)) return false;
     }
 
+    char mentry[40] = {};
+    if (!check_manifest(zpath, e.name, e.version, e.kind, msg, errlen)) return false;
+
+    last_entry_[0] = 0;
+    last_crc_ = 0;
     int files = 0;
     if (!extract(zpath, target, e.version, msg, errlen, &files)) return false;
+    if (files == 0) { kstd::copy(msg, "package contains no program file", errlen); return false; }
 
-    if (!register_install(e.name, e.version, e.kind, msg, errlen)) return false;
+    if (!last_entry_[0]) kstd::copy(last_entry_, mentry, sizeof(last_entry_));
+    char path[56];
+    kstd::copy(path, target, sizeof(path));
+    kstd::append_str(path, "/", sizeof(path));
+    kstd::append_str(path, last_entry_, sizeof(path));
+    char crc[10];
+    crc_hex(last_crc_, crc);
+
+    if (!register_install(e.name, e.version, e.kind, path, crc, msg, errlen)) return false;
     load_installed();
     return true;
 }

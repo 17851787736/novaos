@@ -210,6 +210,11 @@ void Keyboard::handle_scancode(uint8_t code) {
      * could not be closed with Esc at all.  Push the real key code instead. */
     if (make == 0x01) { push(KeyEsc); return; }
 
+    /* F1..F10 (0x3B..0x44) as KeyF1+0x10: the desktop binds them to its
+     * windows, which is also the only precise way to drive it from a test
+     * harness.  Without this the scan-code table yields '\0' and they vanish. */
+    if (make >= 0x3B && make <= 0x44) { push(0x120 + (make - 0x3B)); return; }
+
     /* Numpad block 0x47..0x53 behaves as digits with Num Lock, otherwise as
      * cursor navigation.  Mapping them explicitly kills the "numpad garbage"
      * bug of 0.1. */

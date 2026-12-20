@@ -255,7 +255,7 @@ def patch_partition_table(boot_data):
 # --------------------------------------------------------------------------
 # .jaj user programs
 # --------------------------------------------------------------------------
-JAJ_LOAD_BASE = 0x200000
+JAJ_LOAD_BASE = 0x400000   # above kernel .bss (0x200000..) - see include/jaj.hpp
 JAJ_HEADER_BYTES = 8
 
 
@@ -354,15 +354,40 @@ def build_apps_and_packages(tree):
 
     # packages: the same program, two versions, so version pinning is visible
     pkg_10 = mkpkg.store_zip([
-        ("manifest.txt", mkpkg.manifest("calc", "v1.0", "sh", "CALC.JAJ")),
+        ("manifest.txt", mkpkg.manifest("calc", "v1.0", "sh", "CALC.JAJ",
+                                        desc="four-function calculator")),
         ("CALC.JAJ", jaj),
     ])
     pkg_11 = mkpkg.store_zip([
-        ("manifest.txt", mkpkg.manifest("calc", "v1.1", "sh", "CALC.JAJ")),
+        ("manifest.txt", mkpkg.manifest("calc", "v1.1", "sh", "CALC.JAJ",
+                                        desc="four-function calculator")),
         ("CALC.JAJ", jaj),
     ])
     open(os.path.join(repo, "calc-1.0.jaj.zip"), "wb").write(pkg_10)
     open(os.path.join(repo, "calc-1.1.jaj.zip"), "wb").write(pkg_11)
+
+    # curl: a normal /app/sh package, built from user/curl.c
+    curl_path = os.path.join(STAGE, "CURL.JAJ")
+    pkg_curl = None
+    if os.path.isfile(curl_path):
+        pkg_curl = mkpkg.store_zip([
+            ("manifest.txt", mkpkg.manifest("curl", "v1.0", "sh", "CURL.JAJ",
+                                            desc="http client: curl <url>, -o, -I, -i, -v")),
+            ("CURL.JAJ", open(curl_path, "rb").read()),
+        ])
+        open(os.path.join(repo, "curl-1.0.jaj.zip"), "wb").write(pkg_curl)
+
+    # browser: the graphical package.  /app/graphical stays empty until this is
+    # installed, and the desktop shortcut refuses to open without it.
+    browser_path = os.path.join(STAGE, "BROWSER.JAJ")
+    pkg_browser = None
+    if os.path.isfile(browser_path):
+        pkg_browser = mkpkg.store_zip([
+            ("manifest.txt", mkpkg.manifest("browser", "v1.0", "graphical", "BROWSER.JAJ",
+                                            desc="plain-text web browser (no images, no JS)")),
+            ("BROWSER.JAJ", open(browser_path, "rb").read()),
+        ])
+        open(os.path.join(repo, "browser-1.0.jaj.zip"), "wb").write(pkg_browser)
     open(os.path.join(repo, "README.TXT"), "w", encoding="utf-8").write(
         "NovaOS apj repository\n"
         "===================\n"
@@ -371,10 +396,19 @@ def build_apps_and_packages(tree):
         "apj install [v<ver>] <app>   install (newest by default)\n"
         "apj update                   refresh index from this directory\n"
         "apj updsys v<ver>            apply /upd/JAVAOS<ver>.UPD.ZIP over /system\n")
+    index_rows = [
+        "# name version kind file size description",
+        "calc v1.0 sh calc-1.0.jaj.zip {} four-function calculator".format(len(pkg_10)),
+        "calc v1.1 sh calc-1.1.jaj.zip {} four-function calculator".format(len(pkg_11)),
+    ]
+    if pkg_curl:
+        index_rows.append("curl v1.0 sh curl-1.0.jaj.zip {} http client (-o -I -i -v)"
+                          .format(len(pkg_curl)))
+    if pkg_browser:
+        index_rows.append("browser v1.0 graphical browser-1.0.jaj.zip {} plain-text web browser"
+                          .format(len(pkg_browser)))
     open(os.path.join(repo, "index.txt"), "w", encoding="utf-8").write(
-        "# name version kind file size\n"
-        "calc v1.0 sh calc-1.0.jaj.zip {} \n"
-        "calc v1.1 sh calc-1.1.jaj.zip {} \n".format(len(pkg_10), len(pkg_11)))
+        "\n".join(index_rows) + "\n")
 
     # system overlay for 1.1
     overlay = mkpkg.store_zip([
@@ -421,6 +455,10 @@ def build_apps_and_packages(tree):
     index_text = open(os.path.join(repo, "index.txt"), encoding="utf-8").read()
     open(os.path.join(dapp, "calc-1.0.jaj.zip"), "wb").write(pkg_10)
     open(os.path.join(dapp, "calc-1.1.jaj.zip"), "wb").write(pkg_11)
+    if pkg_curl:
+        open(os.path.join(dapp, "curl-1.0.jaj.zip"), "wb").write(pkg_curl)
+    if pkg_browser:
+        open(os.path.join(dapp, "browser-1.0.jaj.zip"), "wb").write(pkg_browser)
 
     # one package that only exists on the mirror: `apj install count` has to
     # download it into /APJDO, which is what the network path is for.
@@ -436,14 +474,14 @@ def build_apps_and_packages(tree):
                 crva = int(parts[0], 16) - JAJ_LOAD_BASE
         if crva is not None:
             count_jaj = b"JAJ1" + struct.pack("<I", crva) + open(count_bin, "rb").read()
-    extra = ""
+    extra = ""                      # curl is already in index.txt; only count is mirror-only
     if count_jaj:
         pkg_count = mkpkg.store_zip([
             ("manifest.txt", mkpkg.manifest("count", "v1.0", "sh", "COUNT.JAJ")),
             ("COUNT.JAJ", count_jaj),
         ])
         open(os.path.join(dapp, "count-1.0.jaj.zip"), "wb").write(pkg_count)
-        extra = "count v1.0 sh count-1.0.jaj.zip {} \n".format(len(pkg_count))
+        extra += "count v1.0 sh count-1.0.jaj.zip {} counts up forever \n".format(len(pkg_count))
     open(os.path.join(dapp, "app.txt"), "w", encoding="utf-8").write(index_text + extra)
     open(os.path.join(dapp, "README.TXT"), "w", encoding="utf-8").write(
         "This folder is the apj app repository.\n"
@@ -457,8 +495,9 @@ def build_apps_and_packages(tree):
         "System update archives: JAVAOS<version>.UPD.ZIP, unpacked over /system "
         "by `apj updsys v<version>`.\n")
 
-    print("  apps    : /app empty by design, /repo 2 packages, /upd 1 overlay, "
-          "docs/app + docs/jsu mirror published")
+    print("  apps    : /app empty by design, /repo %d packages, /upd 1 overlay, "
+          "docs/app + docs/jsu mirror published"
+          % (2 + (1 if pkg_curl else 0) + (1 if pkg_browser else 0)))
 
 
 def build(args):
@@ -557,7 +596,7 @@ def build(args):
                 shutil.copyfile(src, dst)
     # 1.0: calculator/count ship as apj packages only, so they must not also
     # sit in the JAFS root - `apj install` is the one way in.
-    skip_root = {"CALC.JAJ", "COUNT.JAJ"}
+    skip_root = {"CALC.JAJ", "COUNT.JAJ", "CURL.JAJ", "BROWSER.JAJ"}
     for name in sorted(os.listdir(STAGE)):          # rootfs + .jaj programs go to JAFS root
         src = os.path.join(STAGE, name)
         if os.path.isfile(src) and name not in skip_root:

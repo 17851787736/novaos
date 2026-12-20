@@ -44,8 +44,11 @@ def store_zip(entries):
     return bytes(out)
 
 
-def manifest(name, version, kind, entry):
-    return (
-        "name=%s\nversion=%s\nkind=%s\nentry=%s\n"
-        "built=2026-11-30\n" % (name, version, kind, entry)
-    ).encode("utf-8")
+def manifest(name, version, kind, entry, desc="", minver=""):
+    text = "name=%s\nversion=%s\nkind=%s\nentry=%s\n" % (name, version, kind, entry)
+    if desc:
+        text += "desc=%s\n" % desc
+    if minver:
+        text += "minver=%s\n" % minver
+    text += "built=2026-12-20\n"
+    return text.encode("utf-8")

@@ -1674,6 +1674,23 @@ void execute(char* line, int depth) {
     const Command* cmd = find_command(argv[0]);
     if (!cmd) {
         if (run_program(argv[0], argc - 1, argv + 1, depth)) return;
+        /* an apj package can be called by its bare name: `curl http://...` */
+        {
+            char perr[48] = {};
+            int code = run_app(argv[0], argc, argv, perr, sizeof(perr));
+            if (code != -2) {
+                if (code < 0) {
+                    con.set_color(Console::LightRed);
+                    con << argv[0] << ": " << perr << "\n";
+                    con.set_color(Console::LightGray);
+                } else {
+                    con.set_color(Console::DarkGray);
+                    con << "[program exited with code " << code << "]\n";
+                    con.set_color(Console::LightGray);
+                }
+                return;
+            }
+        }
         con.set_color(Console::LightRed);
         con << "unknown command: " << argv[0] << "\n";
         con.set_color(Console::LightGray);

@@ -20,6 +20,8 @@ enum Key : int {
     KeyCtrlR   = 0x10C,
     KeyAlt     = 0x10D,
     KeyInsert  = 0x10E,
+    KeyF1      = 0x120,          /* F1..F10 are 0x120..0x129 */
+    KeyF10     = 0x129,
 };
 
 /* Diagnostics snapshot, printed by the `kbd` command. */

@@ -3,7 +3,7 @@
 
 namespace nova {
 
-/* 1.0 package manager, `apj`.
+/* apj - the NovaOS package manager.
  *
  * A package is a plain ZIP archive with STORE (no compression) entries, named
  * `<name>-<version>.jaj.zip`.  Inside there is a `manifest.txt`:
@@ -12,20 +12,27 @@ namespace nova {
  *     version=v1.1
  *     kind=sh            (or `graphical`)
  *     entry=CALC.JAJ
+ *     desc=four-function calculator      (optional, shown by `apj info`)
+ *     minver=1.0                          (optional, refused on older systems)
  *
- * and the program itself.  Installing writes every entry into
- * /system/app/<kind>/ and registers the package in /system/app/installed.txt.
+ * and the program itself.  Installing writes every entry into /app/<kind>/ and
+ * appends a row to /system/app/installed.txt:
  *
- * The repository is a directory on JAFS (/repo) with `index.txt` listing
+ *     name <TAB> version <TAB> kind <TAB> path <TAB> crc32
  *
- *     name version kind file
+ * which is what `apj installed`, `apj local` and `apj remove` work from - the
+ * registry is the single source of truth for "what is on this machine".
  *
- * one package per line.  `apj update` re-reads that index (in a networked
- * build it is the step that would download a fresh one).
+ * The repository is a directory (/repo, or the website mirror pulled into
+ * /APJDO) with `index.txt` listing one package per line:
+ *
+ *     name version kind file size [description...]
+ *
+ * `apj update` re-reads that index, downloading it first when there is a NIC.
  *
  * System updates are whole-system overlays: `apj updsys v1.1` opens
- * /upd/JAVAOS1.1.UPD.ZIP and copies every entry over /system/, which is exactly
- * the "unpack the zip and cover the system directory" behaviour asked for. */
+ * /upd/JAVAOS1.1.UPD.ZIP and copies every entry over /system/, which is the
+ * "unpack the zip and cover the system directory" behaviour asked for. */
 class Pkg {
 public:
     static const int kMaxPkg = 16;
@@ -38,6 +45,7 @@ public:
         char file[40];
         uint32_t size;
         bool installed;
+        char desc[48];
     };
 
     bool scan(const char* repo = "/repo");
@@ -52,12 +60,15 @@ public:
      * error when it fails. */
     bool install(const char* name, const char* version, char* msg, int errlen);
 
+    /* Remove an installed package: delete its files from /app/<kind>/ and drop
+     * its row from installed.txt. */
+    bool remove(const char* name, char* msg, int errlen);
+
     /* System update overlay: /upd/JAVAOS<ver>.UPD.ZIP -> /system/* */
     bool updsys(const char* version, char* msg, int errlen);
 
-    /* 1.0 networking: pull /app/app.txt + /jsu/jsu.txt from the mirror named
-     * in /system/apj.cfg (default http://10.0.2.2:8000), keep a copy in
-     * /APJDO and refresh /repo/index.txt.  False when there is no NIC. */
+    /* Networking: pull <base>/app/app.txt + <base>/jsu/jsu.txt into /APJDO and
+     * refresh /repo/index.txt.  False when there is no NIC. */
     bool refresh(char* msg, int errlen);
 
     /* Empties /APJDO (the download cache); never called automatically. */
@@ -71,6 +82,9 @@ public:
     int installed_count() const { return n_installed_; }
     const char* installed_name(int i) const { return i >= 0 && i < n_installed_ ? inst_[i].name : ""; }
     const char* installed_version(int i) const { return i >= 0 && i < n_installed_ ? inst_[i].version : ""; }
+    const char* installed_kind(int i) const { return i >= 0 && i < n_installed_ ? inst_[i].kind : ""; }
+    const char* installed_path(int i) const { return i >= 0 && i < n_installed_ ? inst_[i].path : ""; }
+    const char* installed_crc(int i) const { return i >= 0 && i < n_installed_ ? inst_[i].crc : ""; }
 
     const char* last_error() const { return err_; }
 
@@ -79,6 +93,8 @@ private:
         char name[20];
         char version[10];
         char kind[12];
+        char path[56];
+        char crc[10];
     };
 
     Entry e_[kMaxPkg];
@@ -91,14 +107,19 @@ private:
     char base_[80] = "http://10.0.2.2:8000";
     int cache_n_ = 0;
     bool remote_ = false;
+    uint32_t last_crc_ = 0;
+    char last_entry_[40] = {};
 
     void load_config();
     bool download_file(const char* name, char* out, int outlen, char* msg, int errlen);
 
     bool register_install(const char* name, const char* version, const char* kind,
-                          char* msg, int errlen);
+                          const char* path, const char* crc, char* msg, int errlen);
     bool extract(const char* zip_path, const char* target_dir, const char* ver_filter,
                  char* msg, int errlen, int* out_files);
+    bool check_manifest(const char* zip_path, const char* want_name,
+                        const char* want_version, const char* want_kind,
+                        char* msg, int errlen);
 };
 
 extern Pkg pkg;
